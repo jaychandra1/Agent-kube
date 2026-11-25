@@ -18,6 +18,7 @@ for _key in [k for k in os.environ if k.startswith("LLM_")] + list(PROVIDER_KEYS
     os.environ.pop(_key, None)
 os.environ["ALLOWED_NAMESPACES"] = "default,apps"
 os.environ["WATCH_ENABLED"] = "false"
+os.environ["ACTIVITY_RUNTIME_EVENTS"] = "off"   # no cluster to read runtime events from
 TEST_SECRET = base64.b64encode(b"test-outgoing-webhook-secret").decode()
 os.environ["TEAMS_OUTGOING_WEBHOOK_SECRET"] = TEST_SECRET
 os.environ["TEAMS_ALERT_WEBHOOK_URLS"] = "https://example.invalid/alert"

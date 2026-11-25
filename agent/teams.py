@@ -28,6 +28,7 @@ import requests
 import agent
 import boundaries
 import cards
+import timefmt
 import tools
 
 logger = logging.getLogger("kubesupport.teams")
@@ -292,7 +293,7 @@ def _activity_text() -> str:
         hint = "" if status["webhook_certificate"] else " (the activity feed is not set up; ask an administrator)"
         return f"No cluster activity recorded yet{hint}."
     return "**Latest cluster activity** (newest last):\n" + "\n".join(
-        f"- {e['time'][11:19]} UTC - {activity.describe(e)}" for e in events)
+        f"- [{timefmt.clock(e.get('time'))}] {activity.describe(e)}" for e in events)
 
 
 def session_for(conv_id: str) -> dict:

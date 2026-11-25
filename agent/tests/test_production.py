@@ -209,7 +209,7 @@ def test_activity_queue_is_capped(monkeypatch):
     monkeypatch.setattr(activity, "MAX_PENDING", 3)
     feed = activity.ActivityFeed(notify=lambda card: None)
     for i in range(5):
-        feed.record({"category": "change", "action": "created", "kind": "Service", "name": f"s{i}"})
+        feed.record({"category": "api", "action": "created", "kind": "Service", "name": f"s{i}"})
     assert len(feed.pending) == 3 and feed.dropped_total == 2 and feed.events_total == 5
 
 
@@ -217,7 +217,7 @@ def test_activity_stop_sends_the_last_card():
     sent = []
     feed = activity.ActivityFeed(batch_seconds=3600, notify=sent.append)
     feed.start()
-    feed.record({"category": "change", "action": "created", "kind": "Service", "name": "s", "namespace": "a",
+    feed.record({"category": "api", "action": "created", "kind": "Service", "name": "s", "namespace": "a",
                  "user": "alice"})
     feed.stop()
     assert len(sent) == 1

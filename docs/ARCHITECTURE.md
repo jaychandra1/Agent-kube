@@ -94,7 +94,8 @@ flowchart TB
 | [`rules.py`](../agent/rules.py) | Built-in diagnosis: an evidence-based RCA without AI ([RULES.md, section 4](RULES.md#4-built-in-diagnosis-rules)). |
 | [`timefmt.py`](../agent/timefmt.py) | Shows times in the `TIMEZONE` zone. |
 | [`providers/`](../agent/providers) | AI providers, one folder: [`catalog.py`](../agent/providers/catalog.py) lists them all; `LLM_PROVIDER` picks one. See [AI_PROVIDERS.md](AI_PROVIDERS.md). |
-| [`activity.py`](../agent/activity.py) | Turns admission requests into "who did what" events, filters noise, batches one card per minute. |
+| [`activity.py`](../agent/activity.py) | Turns admission requests into "who did what" events with a section and a severity, filters noise, and sends one summary card per minute. |
+| [`runtime.py`](../agent/runtime.py) | What the cluster itself did in a time window (restarts, crash loops, evictions, scaling), for the activity card. |
 | [`cards.py`](../agent/cards.py) | Builds every Adaptive Card (alert, resolved, startup, RCA, answer, activity, test) and keeps them under Teams' size limit. |
 | [`report.py`](../agent/report.py), [`templates/`](../agent/templates) | HTML version of the last RCA (`/rca/latest`). |
 | [`cli.py`](../agent/cli.py) | The same features from a terminal, against your kubeconfig. |
@@ -234,7 +235,7 @@ sequenceDiagram
     K-->>Admin: request carries on as normal
     H->>H: work out what changed (names only), drop noise
     Note over H: collected for ACTIVITY_BATCH_SECONDS (60)
-    H->>T: one "Cluster activity" card (exec and security first)
+    H->>T: one "Cluster activity" card (time window, sections, severity, summary)
 ```
 
 The webhook is registered with `failurePolicy: Ignore` and a 3-second timeout, so nothing in the cluster is ever blocked, even when kubesupport is down. Requests from the cluster's own components (kubelets, control plane, `kube-system` controllers) are not sent to it at all, and neither are status updates, Events, Leases or Endpoints: what reaches kubesupport is what people and pipelines do. The full list of what is reported is in [RULES.md, section 5](RULES.md#5-activity-what-is-reported).

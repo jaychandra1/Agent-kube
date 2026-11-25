@@ -126,8 +126,9 @@ def test_teams_activity_command(monkeypatch):
     monkeypatch.setattr(activity, "FEED", feed)
     assert "No cluster activity recorded yet" in teams.handle_outgoing(teams_msg("activity"))["text"]
     feed.record({"time": "2026-11-13T12:00:00+00:00", "user": "alice", "namespace": "payments", "name": "api-1",
-                 "category": "exec", "action": "exec", "kind": "Pod", "command": "sh"})
-    assert "alice exec into pod payments/api-1: `sh`" in teams.handle_outgoing(teams_msg("activity"))["text"]
+                 "category": "access", "action": "exec", "kind": "Pod", "command": "sh"})
+    shown = teams.handle_outgoing(teams_msg("activity"))["text"]
+    assert "- [12:00:00 UTC] alice exec into Pod api-1 in namespace payments: `sh`" in shown
 
 
 def test_main_starts_webhook_only_with_a_certificate(monkeypatch, tmp_path):

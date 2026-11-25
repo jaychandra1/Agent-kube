@@ -153,23 +153,61 @@ Tests: `test_rules.py`. Every rule is exercised, and every RCA must pass `normal
 
 ## 5. Activity: what is reported
 
-[`activity.parse_admission`](../agent/activity.py) turns admission requests into events. [`deploy/activity-webhook.yaml`](../deploy/activity-webhook.yaml) decides which requests reach it.
+[`activity.parse_admission`](../agent/activity.py) turns admission requests into events, [`deploy/activity-webhook.yaml`](../deploy/activity-webhook.yaml) decides which requests reach it, and [`runtime.py`](../agent/runtime.py) adds what the cluster itself did in the same window. The card is put together by code from the recorded events, not written by the AI model: every line is a request that was really made.
 
-| Reported | Example |
+### 5.1 The card
+
+| Part | Content |
 |---|---|
-| Exec / attach / port-forward into a pod, and `kubectl debug` containers | `alice@corp exec into pod payments/api-1 (container app): sh` |
-| Rollout restarts | `Restarted Deployment payments/api (rollout restart) by alice@corp` |
-| Every other change to a Deployment, StatefulSet or DaemonSet: images, environment variables (names only), resources, anything else in the pod template, strategy, pause and resume | `Updated Deployment payments/api (image app: api:1.2 → api:1.3; env app: LOG_LEVEL) by ci-deployer` |
-| Scaling | `Scaled Deployment payments/api 2 → 5 by alice@corp` |
-| Helm installs and upgrades | `Helm install/upgrade of payments/api (revision 12) by alice@corp` |
-| ConfigMaps created, changed, deleted: the keys that changed, never the values | `Changed ConfigMap payments/api-config (keys: LOG_LEVEL) by alice@corp` |
-| Secrets created, changed, deleted: the name and how many keys changed, nothing else | `Changed Secret payments/db (1 key(s) changed) by bob@corp` |
-| Pods deleted or started by hand, and evictions (`kubectl drain`) | `Deleted Pod payments/api-7d9f8b-x by alice@corp` |
-| Nodes cordoned, uncordoned, changed or deleted | `Cordoned Node ip-10-0-1-1 by alice@corp` |
-| RBAC, ServiceAccounts, NetworkPolicies and CustomResourceDefinitions created, changed, deleted | `Created ClusterRoleBinding temp-admin by bob@corp` |
-| Every other kind in the webhook rules, created, changed, deleted: Services, Ingresses, Namespaces, Jobs, CronJobs, PVCs, PVs, HPAs, PodDisruptionBudgets, quotas, storage and priority classes. A change names the fields, labels or annotations that differ. | `Changed Service payments/api (spec.type) by alice@corp` |
+| Header | `Cluster activity: N event(s)`, coloured by the worst severity on the card |
+| Time Window, Duration | The exact start and end of the batch in the `TIMEZONE` zone, e.g. `2026-11-25 11:42:00 IST → 11:43:00 IST` and `1 min`. A window starts where the previous one ended. |
+| Sections | Only the ones with something in them, in the order of the table below |
+| Lines | `<severity> [<time>] <who> <action> <Kind> <name> in namespace <namespace> (<what changed>)` |
+| Summary | Unique users, service accounts, security, workload and configuration changes, runtime events, and the number of lines per severity |
 
-**Not reported:**
+A line looks like this: `🟠 [11:43:28 IST] john.doe@login.com updated Deployment cashier-api in namespace cashier-dev (image app: api:1.2 → api:1.3)`
+
+| Section | What goes in it |
+|---|---|
+| 🔐 Authentication & Access | Exec, attach and port-forward into a pod; `kubectl debug` containers |
+| 👤 RBAC & Security Changes | Roles, RoleBindings, ClusterRoles, ClusterRoleBindings, ServiceAccounts |
+| 📦 Workload Activities | Deployments, StatefulSets and DaemonSets created, updated or deleted; rollout restarts; scaling; Helm installs and upgrades; Jobs and CronJobs; pods deleted or started by hand |
+| 🔄 Runtime Events | What the cluster did: container restarts with reason and exit code (OOMKilled, Error), CrashLoopBackOff, image pull failures, evictions, failed scheduling, node problems, scaling by controllers |
+| ⚙️ Configuration Changes | ConfigMaps, Secrets, Namespaces, ResourceQuotas, LimitRanges |
+| 🌐 API Activities | Changes to every other kind: Services, Ingresses, PVCs, HPAs, PodDisruptionBudgets, custom resources you added a rule for |
+| 🚨 Administrative Actions | Nodes (cordon, uncordon, change, delete), evictions requested by a drain, NetworkPolicies, StorageClasses, PriorityClasses, IngressClasses, PersistentVolumes, CustomResourceDefinitions |
+
+**Severity** (`activity._severity`):
+
+| Severity | When |
+|---|---|
+| 🔴 critical | Any change to a ClusterRoleBinding, CustomResourceDefinition, StorageClass, PriorityClass or IngressClass; a RoleBinding to `cluster-admin`; a deleted Namespace, Node or PersistentVolume |
+| 🟠 warning | Everything else that changes or deletes something: workload updates, restarts and scaling, Secret and ConfigMap changes, other RBAC changes, exec into a pod, node cordons. Also runtime problems: crash loops, OOM kills, image pull failures, evictions. |
+| 🔵 info | Routine creations: Jobs, pods, ConfigMaps, Namespaces and the kinds under API Activities; scaling done by controllers |
+
+**Who:** the Kubernetes user name of the request. On EKS the IAM session name is added when it says more, e.g. `admin-role (ravi@corp)`, so people who share one role can be told apart.
+
+**Repeats are folded** (`activity._fold`):
+- The same action several times becomes one line with `(x3)` and the first and last time.
+- One caller doing the same thing to four or more objects becomes one line: `… created 6 × Job in namespace trivy-system: scan-a, scan-b, scan-c +3 more`. Exec lines are never folded like this.
+
+### 5.2 What is recorded
+
+| Recorded | Example line |
+|---|---|
+| Exec / attach / port-forward into a pod, and `kubectl debug` containers | `alice@corp exec into Pod api-1 in namespace payments (container app): sh` |
+| Rollout restarts | `alice@corp restarted Deployment api in namespace payments (rollout restart)` |
+| Every other change to a Deployment, StatefulSet or DaemonSet: images, environment variables (names only), resources, anything else in the pod template, strategy, pause and resume | `ci-deployer updated Deployment api in namespace payments (image app: api:1.2 → api:1.3; env app: LOG_LEVEL)` |
+| Scaling | `alice@corp scaled Deployment api in namespace payments (2 → 5)` |
+| Helm installs and upgrades | `alice@corp deployed Helm release api in namespace payments (revision 12)` |
+| ConfigMaps created, changed, deleted: the keys that changed, never the values | `alice@corp changed ConfigMap api-config in namespace payments (keys: LOG_LEVEL)` |
+| Secrets created, changed, deleted: the name and how many keys changed, nothing else | `bob@corp changed Secret db in namespace payments (1 key(s) changed)` |
+| Pods deleted or started by hand, and evictions (`kubectl drain`) | `alice@corp deleted Pod api-7d9f8b-x in namespace payments` |
+| Nodes cordoned, uncordoned, changed or deleted | `alice@corp cordoned Node ip-10-0-1-1` |
+| RBAC, ServiceAccounts, NetworkPolicies and CustomResourceDefinitions created, changed, deleted | `bob@corp created ClusterRoleBinding temp-admin` |
+| Every other kind in the webhook rules, created, changed, deleted: Services, Ingresses, Namespaces, Jobs, CronJobs, PVCs, PVs, HPAs, PodDisruptionBudgets, quotas, storage and priority classes. A change names the fields, labels or annotations that differ. | `alice@corp changed Service api in namespace payments (spec.type)` |
+
+**Not recorded:**
 - **The cluster's own work:** kubelets, the control plane, the controllers in `kube-system` and EKS's managers. They are filtered twice, at the API server (`matchConditions` in the webhook) and by `ACTIVITY_IGNORE_USERS`. So the pods a rollout replaces, or a Job its CronJob starts, produce no lines; only the person's action does.
 - **Dry runs.**
 - **Updates with no visible change:** status, `managedFields`, and annotations that change on their own (`last-applied-configuration`, revision numbers).
@@ -178,11 +216,31 @@ Tests: `test_rules.py`. Every rule is exercised, and every RCA must pass `normal
 - **Custom resources** (Argo, cert-manager, …), unless you add a rule for them in `deploy/activity-webhook.yaml`. kubesupport reports any kind it is sent.
 - **Admission webhook configurations.** Kubernetes never sends changes to those to a webhook.
 
+### 5.3 Runtime events
+
+Read by [`runtime.collect`](../agent/runtime.py) for the card's time window: restarts from pod statuses (a container that terminated inside the window), everything else from the Kubernetes Events API (every Warning event, plus scaling). At most 12 lines, warnings first.
+
+| `ACTIVITY_RUNTIME_EVENTS` | Behaviour |
+|---|---|
+| `with-activity` (default) | Added to a card that is sent anyway because somebody did something; the cluster is only read then. Runtime events alone send no card: incidents are the watcher's job (section 2), with its RCA, reminders and "Resolved". |
+| `always` | Read every batch, and runtime events alone send a card. A crash-looping pod then produces a card every minute. |
+| `off` | Never read, never shown. |
+
+### 5.4 What the card cannot show
+
+kubesupport learns about activity from an admission webhook. The API server calls it for requests that change something, and for exec, attach and port-forward. Everything else is only in the API server's audit log, which kubesupport does not read:
+
+| Not on the card | Why | Where it is |
+|---|---|---|
+| Logins, logouts, sessions, failed authentication | Kubernetes has no login: every request carries its own credentials. | EKS control-plane log type `authenticator` (CloudWatch) |
+| Console or dashboard access, namespace browsing, viewing resources (`get`, `list`, `watch`) | Read-only requests are never sent to an admission webhook. | EKS control-plane log type `audit` (CloudWatch) |
+| Where a request came from (IP address) and with which client (kubectl, a dashboard, a pipeline) | Not part of an admission request. | The audit log (`sourceIPs`, `userAgent`) |
+| OpenShift items: OAuth logins, the web console, `oc`, cluster operators, SCCs | This cluster is EKS. On OpenShift, SCCs and cluster operators are reported (as critical) once a rule for them is added to the webhook. | – |
+
 **Limits:**
 - **Names only.** A line names objects, fields, keys, labels and environment variables, never a value. Credentials in exec commands are redacted.
-- **Reported when requested.** The webhook sees a request before it is stored. If something refuses it afterwards (a PodDisruptionBudget for an eviction, a quota, another admission webhook), the line was still sent. That is why an eviction reads "requested".
-- **Repeats are folded:** the same line several times in one batch is shown once, with "(x3)".
-- **At most 30 lines per card,** in this order: exec, security, ConfigMaps and Secrets, deployments and restarts, pods, nodes, created/deleted, other changes.
+- **Reported when requested.** The webhook sees a request before it is stored. If something refuses it afterwards (a PodDisruptionBudget for an eviction, a quota, another admission webhook), the line was still sent. That is why an eviction reads "requested eviction of".
+- **At most 30 lines per card.** The most severe lines are kept; the card says how many were left out, and the summary still counts everything.
 - **At most 2,000 events** wait between two cards; more are counted and dropped.
 - **Nothing is blocked.** The webhook always answers "allowed".
 

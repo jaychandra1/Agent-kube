@@ -393,17 +393,17 @@ kubesupport can tell you **who** did what in the cluster:
 
 | Reported | Example line in Teams |
 |---|---|
-| Exec / attach / port-forward into a pod, and `kubectl debug` containers | `alice@corp exec into pod payments/api-1 (container app): sh` |
-| Rollout restarts | `Restarted Deployment payments/api (rollout restart) by alice@corp` |
-| Every other change to a Deployment, StatefulSet or DaemonSet: images, environment variables (names only), resources, anything else in the pod template, strategy, pause and resume | `Updated Deployment payments/api (image app: api:1.2 → api:1.3; env app: LOG_LEVEL) by ci-deployer` |
-| Scaling | `Scaled Deployment payments/api 2 → 5 by alice@corp` |
-| Helm installs and upgrades | `Helm install/upgrade of payments/api (revision 12) by alice@corp` |
-| ConfigMaps created, changed, deleted: the keys that changed, never the values | `Changed ConfigMap payments/api-config (keys: LOG_LEVEL) by alice@corp` |
-| Secrets created, changed, deleted: the name and how many keys changed, nothing else | `Changed Secret payments/db (1 key(s) changed) by bob@corp` |
-| Pods deleted or started by hand, and evictions (`kubectl drain`) | `Deleted Pod payments/api-7d9f8b-x by alice@corp` |
-| Nodes cordoned, uncordoned, changed or deleted | `Cordoned Node ip-10-0-1-1 by alice@corp` |
-| RBAC, ServiceAccounts, NetworkPolicies and CustomResourceDefinitions created, changed, deleted | `Created ClusterRoleBinding temp-admin by bob@corp` |
-| Every other kind in the webhook rules, created, changed, deleted: Services, Ingresses, Namespaces, Jobs, CronJobs, PVCs, PVs, HPAs, PodDisruptionBudgets, quotas, storage and priority classes. A change names the fields, labels or annotations that differ. | `Changed Service payments/api (spec.type) by alice@corp` |
+| Exec / attach / port-forward into a pod, and `kubectl debug` containers | `alice@corp exec into Pod api-1 in namespace payments (container app): sh` |
+| Rollout restarts | `alice@corp restarted Deployment api in namespace payments (rollout restart)` |
+| Every other change to a Deployment, StatefulSet or DaemonSet: images, environment variables (names only), resources, anything else in the pod template, strategy, pause and resume | `ci-deployer updated Deployment api in namespace payments (image app: api:1.2 → api:1.3; env app: LOG_LEVEL)` |
+| Scaling | `alice@corp scaled Deployment api in namespace payments (2 → 5)` |
+| Helm installs and upgrades | `alice@corp deployed Helm release api in namespace payments (revision 12)` |
+| ConfigMaps created, changed, deleted: the keys that changed, never the values | `alice@corp changed ConfigMap api-config in namespace payments (keys: LOG_LEVEL)` |
+| Secrets created, changed, deleted: the name and how many keys changed, nothing else | `bob@corp changed Secret db in namespace payments (1 key(s) changed)` |
+| Pods deleted or started by hand, and evictions (`kubectl drain`) | `alice@corp deleted Pod api-7d9f8b-x in namespace payments` |
+| Nodes cordoned, uncordoned, changed or deleted | `alice@corp cordoned Node ip-10-0-1-1` |
+| RBAC, ServiceAccounts, NetworkPolicies and CustomResourceDefinitions created, changed, deleted | `bob@corp created ClusterRoleBinding temp-admin` |
+| Every other kind in the webhook rules, created, changed, deleted: Services, Ingresses, Namespaces, Jobs, CronJobs, PVCs, PVs, HPAs, PodDisruptionBudgets, quotas, storage and priority classes. A change names the fields, labels or annotations that differ. | `alice@corp changed Service api in namespace payments (spec.type)` |
 
 **How it works:**
 
@@ -411,7 +411,7 @@ kubesupport can tell you **who** did what in the cluster:
 - kubesupport **always answers "allowed"**. With `failurePolicy: Ignore`, nothing is ever blocked, even if kubesupport is down.
 - Changes made by Kubernetes' and EKS's own components are filtered out (the pods a rollout replaces, for example), so you see what people and pipelines did.
 - Lines carry names only: which keys of a ConfigMap changed, never their values; for a Secret just the name and how many keys changed.
-- Everything from one minute is grouped into **one "Cluster activity" card**, sent to the same Teams targets as alerts.
+- Everything from one minute is grouped into **one "Cluster activity" card**, sent to the same Teams targets as alerts. The card shows the exact time window, each action with its time and severity under a section (access, security, workloads, runtime events, configuration, API, administration), and a summary ([RULES.md, section 5](RULES.md#5-activity-what-is-reported)).
 
 ### 7b.1 Run the setup script
 
@@ -451,7 +451,7 @@ kubectl -n default delete service kubesupport-test
 
 - `/activity/status` shows `webhook_calls_total` above 0;
 - within about a minute, a **"Cluster activity: 2 event(s)"** card arrives in Teams, naming you;
-- `kubectl exec` into any pod appears the same way, under **Exec / attach / port-forward**.
+- `kubectl exec` into any pod appears the same way, under **🔐 Authentication & Access**.
 
 > **If** `webhook_calls_total` **stays 0:**
 >

@@ -409,13 +409,13 @@ def test_status_and_activity_hide_protected_ns(monkeypatch):
 
     feed = activity.ActivityFeed(notify=lambda card: None)
     monkeypatch.setattr(activity, "FEED", feed)
-    base = {"time": "2026-11-13T12:00:00+00:00", "user": "alice", "category": "exec", "action": "exec", "kind": "Pod",
+    base = {"time": "2026-11-13T12:00:00+00:00", "user": "alice", "category": "access", "action": "exec", "kind": "Pod",
             "command": "sh"}
     feed.record(dict(base, namespace="payments", name="api-1"))
     feed.record(dict(base, namespace="kubesupport", name="kubesupport-7d9f8b-x"))
     feed.record(dict(base, namespace="", name="kubesupport-cluster-read", kind="ClusterRole"))
     shown = teams.handle_outgoing(ask("activity"))["text"]
-    assert "payments/api-1" in shown and "kubesupport" not in shown
+    assert "Pod api-1 in namespace payments" in shown and "kubesupport" not in shown
 
 
 def test_status_works_without_the_watcher(monkeypatch):

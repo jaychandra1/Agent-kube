@@ -14,7 +14,8 @@ Agent-kube/
 │   ├── teams.py                    Teams: HMAC check, commands, 5-second rule, posting cards
 │   ├── boundaries.py               What may not be asked: question filter, protected namespaces, who asked what
 │   ├── watcher.py                  Incident loop: detect, RCA, alert, remind, resolve
-│   ├── activity.py                 Admission webhook: who did what, one card per minute
+│   ├── activity.py                 Admission webhook: who did what, one summary card per minute
+│   ├── runtime.py                  What the cluster did in a time window (restarts, crash loops, scaling)
 │   ├── agent.py                    AI investigation engine: the AI's rules, submit_rca, tool loop, deadline
 │   ├── rules.py                    Built-in diagnosis rules (RCA without AI)
 │   ├── timefmt.py                  Times in the TIMEZONE zone
@@ -132,9 +133,9 @@ Liveness: `Watcher.healthy()` is false when no scan finished for 5 intervals (at
 | Step | Code | What happens |
 |---|---|---|
 | 1 | [`activity.webhook_app`](../agent/activity.py) `POST /admission` | Always answers `allowed: true` with the request's `uid`, immediately. |
-| 2 | `activity.parse_admission` → `_classify` | Filters dry runs, ignored callers, namespaces and kinds, then sorts the request: pod subresources (exec, attach, port-forward, debug, eviction), `scale`, updates (`_updated`), creates and deletes. `_workload_changes` and `_restarted` compare two versions of a workload (rollout restart, images, env names, resources, the rest of the pod template); `_object_changes` does it for any other kind (changed fields, data keys, labels, annotations). Only names are copied, never values; an update with no visible change gives no event. |
-| 3 | `ActivityFeed.record` / `flush` | Batches for `ACTIVITY_BATCH_SECONDS`; sections in the order of `CATEGORY_TITLES` (exec and security first); identical lines folded into one with a count; at most 30 lines per card. |
-| 4 | `cards.activity_card` → `teams.post_card` | To `TEAMS_ACTIVITY_WEBHOOK_URLS`, or the alert targets. |
+| 2 | `activity.parse_admission` → `_classify` | Filters dry runs, ignored callers, namespaces and kinds, then sorts the request: pod subresources (exec, attach, port-forward, debug, eviction), `scale`, updates (`_updated`), creates and deletes. `_workload_changes` and `_restarted` compare two versions of a workload (rollout restart, images, env names, resources, the rest of the pod template); `_object_changes` does it for any other kind (changed fields, data keys, labels, annotations). Only names are copied, never values; an update with no visible change gives no event. Each event gets a section (`_category`) and a severity (`_severity`). |
+| 3 | `ActivityFeed.record` / `flush` | Batches for `ACTIVITY_BATCH_SECONDS` and remembers where the window started. `_fold` turns events into lines (repeats and bulk actions become one line), `runtime.collect` adds what the cluster did in the window, the most severe 30 lines are kept, and `_summary` counts users, service accounts and changes. |
+| 4 | `cards.activity_card` → `teams.post_card` | Time window, sections in the order of `activity.CATEGORIES`, summary; header coloured by the worst severity. To `TEAMS_ACTIVITY_WEBHOOK_URLS`, or the alert targets. |
 
 ---
 
@@ -149,7 +150,7 @@ Liveness: `Watcher.healthy()` is false when no scan finished for 5 intervals (at
 | `test_teams.py` | HMAC, commands, 5-second rule, tenant/user checks, posting with retries |
 | `test_app.py` | API endpoints, API key, the Teams-only app on 8080 |
 | `test_cards.py` | Card contents and size guard |
-| `test_activity.py` | Admission parsing for every event type (restarts, workload changes, ConfigMaps and Secrets without values, pods, nodes, Helm, any other kind), filters, batching, webhook replies |
+| `test_activity.py` | Admission parsing for every event type (restarts, workload changes, ConfigMaps and Secrets without values, pods, nodes, Helm, any other kind), sections and severity, the card (time window, timestamps, folding, summary, line limit), runtime events, filters, webhook replies |
 | `test_resources.py` | Generic `list_resources` / `get_resource`, Secrets refused, server start-up |
 | `test_agent.py` | Tool loop, reminders, fallback to rules, rule-based RCAs, `normalize_rca`, history trimming |
 | `test_boundaries.py` | Questions that must be refused and questions that must pass; the tool block for commands and for the AI (both provider shapes); rule 13 only for Teams; the administrators' card, its rate limit and redaction; no setup details in cards and error messages; `/security/restricted` |

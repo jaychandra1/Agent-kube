@@ -208,16 +208,30 @@ def answer_card(question: str, asked_by: str | None, answer: str) -> dict:
     ])
 
 
-def activity_card(groups: list, total: int, more: int, highlight: bool, window_seconds: int = 60) -> dict:
-    """groups is [(title, [line, ...]), ...] in display order."""
-    when = "in the last minute" if window_seconds == 60 else f"in the last {window_seconds} s"
-    body = [_header(f"Cluster activity: {total} event(s)", "SEV2" if highlight else "SEV3",
-                    f"{when} - who did what (read-only notice; nothing was blocked)")]
-    for title, lines in groups:
+def _duration(seconds: float) -> str:
+    minutes, rest = divmod(int(round(seconds)), 60)
+    if not minutes:
+        return f"{rest} s"
+    return f"{minutes} min" + (f" {rest} s" if rest else "")
+
+
+def activity_card(sections: list, total: int, more: int, severity: str, start: float, end: float,
+                  summary: list) -> dict:
+    """sections is [(title, [line, ...]), ...] in display order, summary is [(label, value), ...],
+    start and end are epoch seconds. The header colour follows the worst severity on the card."""
+    begin, finish = timefmt.stamp(start), timefmt.stamp(end)
+    if begin[:10] == finish[:10]:
+        finish = finish[11:]    # same day: don't repeat the date
+    body = [_header(f"Cluster activity: {total} event(s)", {"critical": "SEV1", "warning": "SEV2"}.get(severity, "SEV3"),
+                    "who did what, and when (read-only notice; nothing was blocked)"),
+            _facts([("Time Window", f"{begin} → {finish}"), ("Duration", _duration(end - start))])]
+    for title, lines in sections:
         body.append(_text(title, weight="Bolder", spacing="Medium"))
-        body.append(_bullets(lines, limit_items=len(lines), limit_chars=300))
+        body.append(_bullets(lines, limit_items=len(lines), limit_chars=400))
     if more:
-        body.append(_text(f"... and {more} more. Ask in Teams: @kubesupport activity", 200, isSubtle=True))
+        body.append(_text(f"... and {more} more line(s). Ask in Teams: @kubesupport activity", 200, isSubtle=True))
+    body.append(_text("Summary", weight="Bolder", spacing="Medium"))
+    body.append(_facts(summary))
     return card(body)
 
 

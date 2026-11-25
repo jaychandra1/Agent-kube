@@ -1,17 +1,25 @@
 import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as NS
 
 import pytest
 from fastapi.testclient import TestClient
 
 import activity
+import runtime
+import tools
+from conftest import NOW, container, make_pod
+
+T0 = datetime(2026, 11, 25, 6, 12, 0, tzinfo=timezone.utc).timestamp()   # tests run with TIMEZONE=UTC
+PARSE = activity.parse_admission
 
 
 def review(op, resource, sub="", kind="", user="alice@corp", ns="payments", name="api", obj=None, old=None,
-           dry=False, group="", uid="u-1"):
+           dry=False, group="", uid="u-1", extra=None):
     return {"apiVersion": "admission.k8s.io/v1", "kind": "AdmissionReview", "request": {
         "uid": uid, "operation": op, "resource": {"group": group, "version": "v1", "resource": resource},
         "subResource": sub, "kind": {"kind": kind}, "namespace": ns, "name": name,
-        "userInfo": {"username": user, "groups": ["system:authenticated"]},
+        "userInfo": {"username": user, "groups": ["system:authenticated"], "extra": extra or {}},
         "object": obj, "oldObject": old, "dryRun": dry}}
 
 
@@ -28,94 +36,117 @@ def deploy(images, replicas=2, env=None, resources=None, restarted_at=None, pod=
 
 
 def update(resource, kind, old, new, **kw):
-    return activity.parse_admission(review("UPDATE", resource, kind=kind, old=old, obj=new, **kw))
+    return PARSE(review("UPDATE", resource, kind=kind, old=old, obj=new, **kw))
 
+
+def restart(**kw):
+    return update("deployments", "Deployment", deploy({"app": "api:1"}),
+                  deploy({"app": "api:1"}, restarted_at="2026-11-25T06:12:00Z"), group="apps", **kw)
+
+
+def at(event, clock):
+    """The same event, recorded at 06:12:<ss> or the given HH:MM:SS on 2026-11-25 (UTC)."""
+    return dict(event, time=f"2026-11-25T{clock}+00:00")
+
+
+# --- exec and other access ---
 
 def test_exec_is_reported_with_user_container_and_command():
-    e = activity.parse_admission(review("CONNECT", "pods", "exec", "PodExecOptions",
-                                        obj={"kind": "PodExecOptions", "container": "app", "command": ["sh", "-c", "id"]}))
-    assert e["category"] == "exec" and e["action"] == "exec"
-    assert activity.describe(e) == "alice@corp exec into pod payments/api (container app): `sh -c id`"
+    e = PARSE(review("CONNECT", "pods", "exec", "PodExecOptions",
+                     obj={"kind": "PodExecOptions", "container": "app", "command": ["sh", "-c", "id"]}))
+    assert e["category"] == "access" and e["action"] == "exec" and e["severity"] == "warning"
+    assert activity.describe(e) == "alice@corp exec into Pod api in namespace payments (container app): `sh -c id`"
 
 
 def test_port_forward_and_attach():
-    pf = activity.parse_admission(review("CONNECT", "pods", "portforward", obj={"ports": [8080, 9090]}))
+    pf = PARSE(review("CONNECT", "pods", "portforward", obj={"ports": [8080, 9090]}))
     assert pf["action"] == "port-forward" and "ports 8080,9090" in activity.describe(pf)
-    assert activity.parse_admission(review("CONNECT", "pods", "attach", obj={"container": "app"}))["action"] == "attach"
+    assert PARSE(review("CONNECT", "pods", "attach", obj={"container": "app"}))["action"] == "attach"
 
+
+def test_debug_container():
+    old = {"spec": {"ephemeralContainers": [{"name": "debugger-a", "image": "busybox"}]}}
+    new = {"spec": {"ephemeralContainers": [{"name": "debugger-a", "image": "busybox"},
+                                            {"name": "debugger-b", "image": "nicolaka/netshoot", "command": ["sh"]}]}}
+    e = PARSE(review("UPDATE", "pods", "ephemeralcontainers", "Pod", old=old, obj=new))
+    assert e["category"] == "access"
+    assert activity.describe(e) == \
+        "alice@corp started a debug container in Pod api in namespace payments (debugger-b, nicolaka/netshoot): `sh`"
+
+
+def test_iam_session_tells_people_on_a_shared_role_apart():
+    extra = {"sessionName": ["ravi@corp"], "arn": ["arn:aws:sts::123456789012:assumed-role/Admin/ravi@corp"]}
+    e = PARSE(review("DELETE", "pods", kind="Pod", user="admin-role", extra=extra))
+    assert activity.describe(e) == "admin-role (ravi@corp) deleted Pod api in namespace payments"
+    assert "123456789012" not in json.dumps(e)  # the account id and ARN are not kept
+    own = PARSE(review("DELETE", "pods", kind="Pod", user="ravi@corp", extra=extra))
+    assert activity.describe(own).startswith("ravi@corp deleted Pod")
+
+
+# --- created / deleted, filters ---
 
 def test_created_service_takes_name_from_object():
-    e = activity.parse_admission(review("CREATE", "services", kind="Service", name="",
-                                        obj={"metadata": {"name": "api-public"}}))
-    assert e["category"] == "change"
-    assert activity.describe(e) == "Created Service payments/api-public by alice@corp"
+    e = PARSE(review("CREATE", "services", kind="Service", name="", obj={"metadata": {"name": "api-public"}}))
+    assert e["category"] == "api" and e["severity"] == "info"
+    assert activity.describe(e) == "alice@corp created Service api-public in namespace payments"
 
 
 def test_deleted_secret_keeps_only_the_name():
-    e = activity.parse_admission(review("DELETE", "secrets", kind="Secret", name="db-pass",
-                                        old={"metadata": {"name": "db-pass"}, "data": {"password": "c2VjcmV0"}}))
-    assert e["category"] == "config" and e["name"] == "db-pass"
+    e = PARSE(review("DELETE", "secrets", kind="Secret", name="db-pass",
+                     old={"metadata": {"name": "db-pass"}, "data": {"password": "c2VjcmV0"}}))
+    assert e["category"] == "config" and e["name"] == "db-pass" and e["severity"] == "warning"
     assert "c2VjcmV0" not in json.dumps(e) and "data" not in e
-
-
-def test_image_change_is_reported_but_noop_update_is_not():
-    changed = activity.parse_admission(review("UPDATE", "deployments", kind="Deployment", group="apps",
-                                              old=deploy({"app": "api:1.2"}), obj=deploy({"app": "api:1.3"})))
-    assert changed["category"] == "rollout" and changed["detail"] == "image app: api:1.2 → api:1.3"
-    assert activity.describe(changed) == "Updated Deployment payments/api (image app: api:1.2 → api:1.3) by alice@corp"
-    assert activity.parse_admission(review("UPDATE", "deployments", kind="Deployment", group="apps",
-                                           old=deploy({"app": "api:1.2"}), obj=deploy({"app": "api:1.2"}))) is None
-
-
-def test_scaling_through_the_scale_subresource():
-    e = activity.parse_admission(review("UPDATE", "deployments", "scale", "Scale", group="apps",
-                                        old={"spec": {"replicas": 2}}, obj={"spec": {"replicas": 5}}))
-    assert e["action"] == "scaled" and e["kind"] == "Deployment"
-    assert activity.describe(e) == "Scaled Deployment payments/api 2 → 5 by alice@corp"
-
-
-def test_rbac_change_is_a_security_event():
-    e = activity.parse_admission(review("UPDATE", "clusterrolebindings", kind="ClusterRoleBinding", ns="",
-                                        name="temp-admin", group="rbac.authorization.k8s.io"))
-    assert e["category"] == "security"
-    assert activity.describe(e) == "Changed ClusterRoleBinding temp-admin by alice@corp"
 
 
 @pytest.mark.parametrize("user", ["system:serviceaccount:kube-system:deployment-controller", "system:node:ip-10-0-1-1",
                                   "system:kube-scheduler", "eks:addon-manager", "system:serviceaccount:kubesupport:x"])
 def test_kubernetes_own_components_are_ignored(user):
-    assert activity.parse_admission(review("CREATE", "services", kind="Service", user=user)) is None
+    assert PARSE(review("CREATE", "services", kind="Service", user=user)) is None
 
 
 def test_ci_service_accounts_are_reported():
-    e = activity.parse_admission(review("CREATE", "deployments", kind="Deployment",
-                                        user="system:serviceaccount:ci:deployer", group="apps"))
+    e = PARSE(review("CREATE", "deployments", kind="Deployment", user="system:serviceaccount:ci:deployer", group="apps"))
     assert e and e["user"] == "system:serviceaccount:ci:deployer"
 
 
 def test_dry_run_and_ignored_namespace():
-    assert activity.parse_admission(review("CREATE", "services", kind="Service", dry=True)) is None
-    assert activity.parse_admission(review("CREATE", "services", kind="Service", ns="kube-node-lease")) is None
+    assert PARSE(review("CREATE", "services", kind="Service", dry=True)) is None
+    assert PARSE(review("CREATE", "services", kind="Service", ns="kube-node-lease")) is None
+
+
+def test_ignored_kinds(monkeypatch):
+    monkeypatch.setattr(activity, "IGNORE_KINDS", {"pod", "job"})
+    assert PARSE(review("DELETE", "pods", kind="Pod")) is None
+    assert PARSE(review("CREATE", "jobs", kind="Job", group="batch")) is None
+    assert PARSE(review("CONNECT", "pods", "exec", obj={"command": ["sh"]})) is None
+    assert PARSE(review("CREATE", "services", kind="Service"))
 
 
 # --- restarts and workload changes ---
 
 def test_rollout_restart():
-    e = update("deployments", "Deployment", deploy({"app": "api:1.2"}),
-               deploy({"app": "api:1.2"}, restarted_at="2026-11-20T10:00:00Z"), group="apps")
-    assert e["category"] == "rollout" and e["action"] == "restarted"
-    assert activity.describe(e) == "Restarted Deployment payments/api (rollout restart) by alice@corp"
+    e = restart()
+    assert e["category"] == "workload" and e["action"] == "restarted" and e["severity"] == "warning"
+    assert activity.describe(e) == "alice@corp restarted Deployment api in namespace payments (rollout restart)"
     # a later update that still carries the same stamp is not another restart
-    same = deploy({"app": "api:1.2"}, restarted_at="2026-11-20T10:00:00Z")
+    same = deploy({"app": "api:1"}, restarted_at="2026-11-25T06:12:00Z")
     assert update("deployments", "Deployment", same, same, group="apps") is None
-    again = update("statefulsets", "StatefulSet", same, deploy({"app": "api:1.2"}, restarted_at="2026-11-20T11:00:00Z"),
+    again = update("statefulsets", "StatefulSet", same, deploy({"app": "api:1"}, restarted_at="2026-11-25T07:00:00Z"),
                    group="apps")
     assert again["action"] == "restarted" and again["kind"] == "StatefulSet"
 
 
+def test_image_change_is_reported_but_noop_update_is_not():
+    changed = update("deployments", "Deployment", deploy({"app": "api:1.2"}), deploy({"app": "api:1.3"}), group="apps")
+    assert changed["category"] == "workload" and changed["detail"] == "image app: api:1.2 → api:1.3"
+    assert activity.describe(changed) == \
+        "alice@corp updated Deployment api in namespace payments (image app: api:1.2 → api:1.3)"
+    assert update("deployments", "Deployment", deploy({"app": "api:1.2"}), deploy({"app": "api:1.2"}), group="apps") is None
+
+
 def test_restart_together_with_an_image_change():
     e = update("deployments", "Deployment", deploy({"app": "api:1.2"}),
-               deploy({"app": "api:1.3"}, restarted_at="2026-11-20T10:00:00Z"), group="apps")
+               deploy({"app": "api:1.3"}, restarted_at="2026-11-25T06:12:00Z"), group="apps")
     assert e["action"] == "updated" and e["detail"] == "rollout restart; image app: api:1.2 → api:1.3"
 
 
@@ -156,14 +187,51 @@ def test_workload_update_that_changes_nothing_real_is_dropped():
     assert update("deployments", "Deployment", old, new, group="apps") is None
 
 
-# --- ConfigMaps and Secrets ---
+def test_scaling_through_the_scale_subresource():
+    e = PARSE(review("UPDATE", "deployments", "scale", "Scale", group="apps",
+                     old={"spec": {"replicas": 2}}, obj={"spec": {"replicas": 5}}))
+    assert e["action"] == "scaled" and e["kind"] == "Deployment" and e["category"] == "workload"
+    assert activity.describe(e) == "alice@corp scaled Deployment api in namespace payments (2 → 5)"
+
+
+def test_helm_release():
+    release = {"metadata": {"name": "sh.helm.release.v1.api.v12", "labels": {"owner": "helm", "status": "deployed"}}}
+    e = PARSE(review("CREATE", "secrets", kind="Secret", name="sh.helm.release.v1.api.v12", obj=release))
+    assert e["category"] == "workload" and e["severity"] == "warning"
+    assert activity.describe(e) == "alice@corp deployed Helm release api in namespace payments (revision 12)"
+    # helm relabels and prunes its own history, that is not worth a line
+    superseded = {"metadata": {"name": "sh.helm.release.v1.api.v11", "labels": {"owner": "helm", "status": "superseded"}}}
+    assert update("secrets", "Secret", release, superseded, name="sh.helm.release.v1.api.v11") is None
+    assert PARSE(review("DELETE", "secrets", kind="Secret", name="sh.helm.release.v1.api.v2")) is None
+
+
+def test_cronjob_change_and_manual_job():
+    e = update("cronjobs", "CronJob", {"spec": {"schedule": "0 2 * * *"}}, {"spec": {"schedule": "0 3 * * *"}},
+               group="batch", name="nightly")
+    assert e["category"] == "workload"
+    assert activity.describe(e) == "alice@corp changed CronJob nightly in namespace payments (spec.schedule)"
+    job = PARSE(review("CREATE", "jobs", kind="Job", group="batch", name="nightly-manual"))
+    assert job["category"] == "workload" and job["action"] == "created" and job["severity"] == "info"
+
+
+def test_pods_deleted_or_started_by_hand():
+    e = PARSE(review("DELETE", "pods", kind="Pod", name="api-7d9f8b-x"))
+    assert e["category"] == "workload"
+    assert activity.describe(e) == "alice@corp deleted Pod api-7d9f8b-x in namespace payments"
+    pod = {"metadata": {"generateName": "debug-"}, "spec": {"containers": [{"name": "c", "image": "busybox:1.36"}]}}
+    made = PARSE(review("CREATE", "pods", kind="Pod", name="", obj=pod))
+    assert activity.describe(made) == "alice@corp created Pod debug-* in namespace payments (busybox:1.36)"
+
+
+# --- configuration ---
 
 def test_configmap_change_lists_keys_not_values():
     old = {"metadata": {"name": "api-config"}, "data": {"LOG_LEVEL": "info", "DB_URL": "postgres://u:hunter2@db"}}
     new = {"metadata": {"name": "api-config"}, "data": {"LOG_LEVEL": "debug", "DB_URL": "postgres://u:hunter3@db", "NEW": "1"}}
     e = update("configmaps", "ConfigMap", old, new, name="api-config")
     assert e["category"] == "config"
-    assert activity.describe(e) == "Changed ConfigMap payments/api-config (keys: DB_URL, LOG_LEVEL, NEW) by alice@corp"
+    assert activity.describe(e) == \
+        "alice@corp changed ConfigMap api-config in namespace payments (keys: DB_URL, LOG_LEVEL, NEW)"
     assert "hunter" not in json.dumps(e)
 
 
@@ -172,7 +240,7 @@ def test_secret_change_keeps_neither_key_names_nor_values():
     new = {"metadata": {"name": "db"}, "type": "Opaque", "data": {"password": "bmV3", "user": "YQ==", "host": "ZGI="}}
     e = update("secrets", "Secret", old, new, name="db")
     assert e["category"] == "config"
-    assert activity.describe(e) == "Changed Secret payments/db (2 key(s) changed) by alice@corp"
+    assert activity.describe(e) == "alice@corp changed Secret db in namespace payments (2 key(s) changed)"
     text = json.dumps(e)
     assert "password" not in text and "host" not in text and "bmV3" not in text
 
@@ -186,111 +254,105 @@ def test_update_without_a_visible_change_is_dropped():
     assert update("configmaps", "ConfigMap", old, new) is None
 
 
-def test_helm_release():
-    release = {"metadata": {"name": "sh.helm.release.v1.api.v12", "labels": {"owner": "helm", "status": "deployed"}}}
-    e = activity.parse_admission(review("CREATE", "secrets", kind="Secret", name="sh.helm.release.v1.api.v12", obj=release))
-    assert e["category"] == "rollout"
-    assert activity.describe(e) == "Helm install/upgrade of payments/api (revision 12) by alice@corp"
-    # helm relabels and prunes its own history, that is not worth a line
-    superseded = {"metadata": {"name": "sh.helm.release.v1.api.v11", "labels": {"owner": "helm", "status": "superseded"}}}
-    assert update("secrets", "Secret", release, superseded, name="sh.helm.release.v1.api.v11") is None
-    assert activity.parse_admission(review("DELETE", "secrets", kind="Secret", name="sh.helm.release.v1.api.v2")) is None
+def test_namespace_label_change():
+    label = "pod-security.kubernetes.io/enforce"
+    e = update("namespaces", "Namespace", {"metadata": {"labels": {label: "restricted"}}},
+               {"metadata": {"labels": {label: "privileged"}}}, ns="", name="uat")
+    assert e["category"] == "config" and activity.describe(e) == f"alice@corp changed Namespace uat (labels: {label})"
 
 
-# --- pods and nodes ---
+# --- security, administration, everything else ---
 
-def test_deleted_pod_and_eviction():
-    e = activity.parse_admission(review("DELETE", "pods", kind="Pod", name="api-7d9f8b-x"))
-    assert e["category"] == "pods" and activity.describe(e) == "Deleted Pod payments/api-7d9f8b-x by alice@corp"
-    drained = activity.parse_admission(review("CREATE", "pods", "eviction", "Eviction", name="api-7d9f8b-x",
-                                              obj={"kind": "Eviction"}))
-    assert drained["category"] == "pods" and drained["kind"] == "Pod"
-    assert activity.describe(drained) == "Eviction of Pod payments/api-7d9f8b-x requested by alice@corp"
+def test_rbac_change_is_a_security_event():
+    e = PARSE(review("UPDATE", "clusterrolebindings", kind="ClusterRoleBinding", ns="", name="temp-admin",
+                     group="rbac.authorization.k8s.io"))
+    assert e["category"] == "security" and e["severity"] == "critical"
+    assert activity.describe(e) == "alice@corp changed ClusterRoleBinding temp-admin"
 
 
-def test_pod_started_by_hand():
-    pod = {"metadata": {"generateName": "debug-"}, "spec": {"containers": [{"name": "c", "image": "busybox:1.36"}]}}
-    e = activity.parse_admission(review("CREATE", "pods", kind="Pod", name="", obj=pod))
-    assert activity.describe(e) == "Created Pod payments/debug-* (busybox:1.36) by alice@corp"
-
-
-def test_debug_container():
-    old = {"spec": {"ephemeralContainers": [{"name": "debugger-a", "image": "busybox"}]}}
-    new = {"spec": {"ephemeralContainers": [{"name": "debugger-a", "image": "busybox"},
-                                            {"name": "debugger-b", "image": "nicolaka/netshoot", "command": ["sh"]}]}}
-    e = activity.parse_admission(review("UPDATE", "pods", "ephemeralcontainers", "Pod", old=old, obj=new))
-    assert e["category"] == "exec"
-    assert activity.describe(e) == \
-        "alice@corp started a debug container in pod payments/api (debugger-b, nicolaka/netshoot): `sh`"
-
-
-def test_node_cordon_uncordon_and_taints():
+def test_node_cordon_drain_and_taints():
     ready, cordoned = {"spec": {}}, {"spec": {"unschedulable": True}}
     e = update("nodes", "Node", ready, cordoned, ns="", name="ip-10-0-1-1")
-    assert e["category"] == "node" and activity.describe(e) == "Cordoned Node ip-10-0-1-1 by alice@corp"
+    assert e["category"] == "admin" and activity.describe(e) == "alice@corp cordoned Node ip-10-0-1-1"
     assert activity.describe(update("nodes", "Node", cordoned, ready, ns="", name="ip-10-0-1-1")) == \
-        "Uncordoned Node ip-10-0-1-1 by alice@corp"
+        "alice@corp uncordoned Node ip-10-0-1-1"
     tainted = {"spec": {"taints": [{"key": "dedicated", "effect": "NoSchedule"}]}}
     assert activity.describe(update("nodes", "Node", ready, tainted, ns="", name="ip-10-0-1-1")) == \
-        "Changed Node ip-10-0-1-1 (spec.taints) by alice@corp"
+        "alice@corp changed Node ip-10-0-1-1 (spec.taints)"
+    drained = PARSE(review("CREATE", "pods", "eviction", "Eviction", name="api-7d9f8b-x", obj={"kind": "Eviction"}))
+    assert drained["category"] == "admin" and drained["kind"] == "Pod"
+    # "requested": a PodDisruptionBudget can still refuse it after we saw the request
+    assert activity.describe(drained) == "alice@corp requested eviction of Pod api-7d9f8b-x in namespace payments"
 
-
-# --- everything else ---
 
 def test_service_and_ingress_changes_name_the_fields():
     old = {"metadata": {"name": "api"}, "spec": {"type": "ClusterIP", "ports": [{"port": 80}]}}
     new = {"metadata": {"name": "api"}, "spec": {"type": "LoadBalancer", "ports": [{"port": 80}]}}
     e = update("services", "Service", old, new)
-    assert e["category"] == "update" and activity.describe(e) == "Changed Service payments/api (spec.type) by alice@corp"
+    assert e["category"] == "api" and e["severity"] == "warning"
+    assert activity.describe(e) == "alice@corp changed Service api in namespace payments (spec.type)"
     scheme = "alb.ingress.kubernetes.io/scheme"
     ing = update("ingresses", "Ingress", {"metadata": {"annotations": {scheme: "internal"}}, "spec": {}},
                  {"metadata": {"annotations": {scheme: "internet-facing"}}, "spec": {}}, group="networking.k8s.io")
-    assert activity.describe(ing) == f"Changed Ingress payments/api (annotations: {scheme}) by alice@corp"
-
-
-def test_namespace_label_change():
-    label = "pod-security.kubernetes.io/enforce"
-    e = update("namespaces", "Namespace", {"metadata": {"labels": {label: "restricted"}}},
-               {"metadata": {"labels": {label: "privileged"}}}, ns="", name="uat")
-    assert activity.describe(e) == f"Changed Namespace uat (labels: {label}) by alice@corp"
-
-
-def test_cronjob_change_and_manual_job():
-    e = update("cronjobs", "CronJob", {"spec": {"schedule": "0 2 * * *"}}, {"spec": {"schedule": "0 3 * * *"}},
-               group="batch", name="nightly")
-    assert e["category"] == "rollout"
-    assert activity.describe(e) == "Changed CronJob payments/nightly (spec.schedule) by alice@corp"
-    job = activity.parse_admission(review("CREATE", "jobs", kind="Job", group="batch", name="nightly-manual"))
-    assert job["category"] == "rollout" and job["action"] == "created"
+    assert activity.describe(ing) == f"alice@corp changed Ingress api in namespace payments (annotations: {scheme})"
 
 
 @pytest.mark.parametrize("resource,kind,category", [
-    ("networkpolicies", "NetworkPolicy", "security"), ("customresourcedefinitions", "CustomResourceDefinition", "security"),
-    ("serviceaccounts", "ServiceAccount", "security"), ("horizontalpodautoscalers", "HorizontalPodAutoscaler", "change"),
-    ("persistentvolumeclaims", "PersistentVolumeClaim", "change"), ("applications", "Application", "change"),
+    ("networkpolicies", "NetworkPolicy", "admin"), ("storageclasses", "StorageClass", "admin"),
+    ("serviceaccounts", "ServiceAccount", "security"), ("roles", "Role", "security"),
+    ("resourcequotas", "ResourceQuota", "config"), ("horizontalpodautoscalers", "HorizontalPodAutoscaler", "api"),
+    ("persistentvolumeclaims", "PersistentVolumeClaim", "api"), ("applications", "Application", "api"),
 ])
-def test_any_other_kind_is_reported(resource, kind, category):
-    created = activity.parse_admission(review("CREATE", resource, kind=kind))
-    assert created["category"] == category and activity.describe(created) == f"Created {kind} payments/api by alice@corp"
+def test_any_other_kind_lands_in_a_section(resource, kind, category):
+    created = PARSE(review("CREATE", resource, kind=kind))
+    assert created["category"] == category
+    assert activity.describe(created) == f"alice@corp created {kind} api in namespace payments"
     changed = update(resource, kind, {"spec": {"a": 1}}, {"spec": {"a": 2}})
-    assert changed["category"] == ("update" if category == "change" else category)
-    assert activity.describe(changed) == f"Changed {kind} payments/api (spec.a) by alice@corp"
+    assert changed["category"] == category
+    assert activity.describe(changed) == f"alice@corp changed {kind} api in namespace payments (spec.a)"
 
 
-def test_ignored_kinds(monkeypatch):
-    monkeypatch.setattr(activity, "IGNORE_KINDS", {"pod", "job"})
-    assert activity.parse_admission(review("DELETE", "pods", kind="Pod")) is None
-    assert activity.parse_admission(review("CREATE", "jobs", kind="Job", group="batch")) is None
-    assert activity.parse_admission(review("CONNECT", "pods", "exec", obj={"command": ["sh"]})) is None
-    assert activity.parse_admission(review("CREATE", "services", kind="Service"))
+@pytest.mark.parametrize("op,resource,severity", [
+    ("CREATE", "clusterrolebindings", "critical"), ("DELETE", "clusterrolebindings", "critical"),
+    ("UPDATE", "clusterroles", "warning"), ("CREATE", "roles", "warning"),
+    ("CREATE", "securitycontextconstraints", "critical"), ("UPDATE", "customresourcedefinitions", "critical"),
+    ("CREATE", "storageclasses", "critical"),
+    ("DELETE", "namespaces", "critical"), ("CREATE", "namespaces", "info"), ("DELETE", "nodes", "critical"),
+    ("CREATE", "secrets", "warning"), ("CREATE", "configmaps", "info"), ("DELETE", "configmaps", "warning"),
+    ("CREATE", "deployments", "warning"), ("DELETE", "deployments", "warning"), ("CREATE", "jobs", "info"),
+    ("CREATE", "services", "info"), ("DELETE", "services", "warning"), ("CREATE", "networkpolicies", "warning"),
+])
+def test_severity(op, resource, severity):
+    assert PARSE(review(op, resource, kind="X"))["severity"] == severity
 
+
+def test_cluster_admin_in_a_namespace_is_critical():
+    bind = lambda role: PARSE(review("CREATE", "rolebindings", kind="RoleBinding",   # noqa: E731
+                                     obj={"metadata": {"name": "b"}, "roleRef": {"kind": "ClusterRole", "name": role}}))
+    assert bind("cluster-admin")["severity"] == "critical" and bind("view")["severity"] == "warning"
+
+
+# --- the card ---
 
 @pytest.fixture
 def feed(monkeypatch):
-    sent = []
-    f = activity.ActivityFeed(batch_seconds=60, notify=sent.append)
+    sent, now = [], {"t": T0}
+    f = activity.ActivityFeed(batch_seconds=60, notify=sent.append, clock=lambda: now["t"])
     monkeypatch.setattr(activity, "FEED", f)
+
+    def flush(after=60):
+        now["t"] += after
+        return f.flush()
+    f.flush_after = flush
     return f, sent
+
+
+def texts(card) -> list[str]:
+    out = []
+    for block in card["body"]:
+        out += [i["text"] for i in block.get("items", [])] + [f"{x['title']}: {x['value']}" for x in block.get("facts", [])]
+        out += block["text"].split("\n") if "text" in block else []
+    return out
 
 
 def test_webhook_always_allows_and_records(feed):
@@ -304,35 +366,84 @@ def test_webhook_always_allows_and_records(feed):
     assert bad.status_code == 200 and bad.json()["response"]["allowed"] is True
 
 
-def test_flush_sends_one_grouped_card(feed):
+def test_card_shows_window_sections_times_and_summary(feed):
     f, sent = feed
-    for i in range(33):
-        f.record(activity.parse_admission(review("CREATE", "services", kind="Service", name=f"svc-{i}")))
-    f.record(activity.parse_admission(review("CONNECT", "pods", "exec", obj={"command": ["sh"]})))
-    card = f.flush()
-    assert len(sent) == 1 and sent[0] is card
-    text = json.dumps(card)
-    assert "Cluster activity: 34 event(s)" in text and "and 4 more" in text
-    assert text.index("Exec / attach") < text.index("Created / deleted")
-    assert card["body"][0]["style"] == "warning"  # exec present: highlighted
+    f.record(at(restart(), "06:12:28"))
+    f.record(at(update("configmaps", "ConfigMap", {"data": {"A": "1"}}, {"data": {"A": "2"}}, name="api-config"), "06:12:31"))
+    f.record(at(PARSE(review("CONNECT", "pods", "exec", obj={"command": ["sh"]}, name="api-1")), "06:12:40"))
+    f.record(at(PARSE(review("CREATE", "clusterrolebindings", kind="ClusterRoleBinding", ns="", name="temp-admin",
+                             user="system:serviceaccount:ci:deployer")), "06:12:55"))
+    f.record(at(PARSE(review("CREATE", "services", kind="Service", name="api-public")), "06:12:58"))
+    lines = texts(f.flush_after(60))
+
+    assert lines[0] == "Cluster activity: 5 event(s)"
+    assert "Time Window: 2026-11-25 06:12:00 UTC → 06:13:00 UTC" in lines and "Duration: 1 min" in lines
+    titles = ["🔐 Authentication & Access", "👤 RBAC & Security Changes", "📦 Workload Activities",
+              "⚙️ Configuration Changes", "🌐 API Activities", "Summary"]
+    assert [line for line in lines if line in titles] == titles  # in this order, empty sections left out
+    assert "- 🟠 [06:12:28 UTC] alice@corp restarted Deployment api in namespace payments (rollout restart)" in lines
+    assert "- 🟠 [06:12:40 UTC] alice@corp exec into Pod api-1 in namespace payments: `sh`" in lines
+    assert "- 🔴 [06:12:55 UTC] system:serviceaccount:ci:deployer created ClusterRoleBinding temp-admin" in lines
+    assert "- 🔵 [06:12:58 UTC] alice@corp created Service api-public in namespace payments" in lines
+    for fact in ("Unique Users: 1", "Service Accounts: 1", "Security Changes: 1", "Workload Changes: 1",
+                 "Configuration Changes: 1", "Runtime Events: 0", "Pod Access (exec): 1", "Other API Changes: 1",
+                 "Severity: 🔴 1 critical · 🟠 3 warning · 🔵 1 info"):
+        assert fact in lines, fact
+    assert sent[0]["body"][0]["style"] == "attention"  # one critical line makes the card red
     assert f.flush() is None  # nothing new
 
 
-def test_card_sections_and_repeated_lines(feed):
+def test_header_colour_follows_the_worst_severity(feed):
     f, sent = feed
-    for _ in range(3):  # a drain retries the same eviction while a PodDisruptionBudget blocks it
-        f.record(activity.parse_admission(review("CREATE", "pods", "eviction", "Eviction", name="api-1")))
-    f.record(update("configmaps", "ConfigMap", {"data": {"A": "1"}}, {"data": {"A": "2"}}, name="api-config"))
-    f.record(update("deployments", "Deployment", deploy({"app": "api:1"}),
-                    deploy({"app": "api:1"}, restarted_at="2026-11-20T10:00:00Z"), group="apps"))
-    f.record(update("nodes", "Node", {"spec": {}}, {"spec": {"unschedulable": True}}, ns="", name="ip-10-0-1-1"))
-    text = json.dumps(f.flush())
-    assert "Cluster activity: 6 event(s)" in text
-    assert "Eviction of Pod payments/api-1 requested by alice@corp (x3)" in text
-    titles = ["ConfigMaps and Secrets", "Deployments, restarts and scaling", "Pods deleted, evicted", "Nodes"]
-    positions = [text.index(t) for t in titles]
-    assert positions == sorted(positions)
-    assert sent[0]["body"][0]["style"] == "accent"  # nothing here is exec or a security change
+    f.record(PARSE(review("CREATE", "services", kind="Service")))
+    f.flush_after()
+    f.record(restart())
+    f.flush_after()
+    assert [card["body"][0]["style"] for card in sent] == ["accent", "warning"]
+
+
+def test_window_is_the_time_since_the_last_card(feed):
+    f, _ = feed
+    assert f.flush_after(60) is None          # a quiet minute still moves the window on
+    f.record(PARSE(review("CREATE", "services", kind="Service")))
+    lines = texts(f.flush_after(90))
+    assert "Time Window: 2026-11-25 06:13:00 UTC → 06:14:30 UTC" in lines and "Duration: 1 min 30 s" in lines
+
+
+def test_repeats_and_bulk_actions_are_folded(feed):
+    f, _ = feed
+    trivy = "system:serviceaccount:trivy-system:trivy-operator"
+    for i in range(6):
+        f.record(at(PARSE(review("CREATE", "jobs", kind="Job", ns="trivy-system", name=f"scan-{i}", user=trivy,
+                                 group="batch")), f"06:12:0{i}"))
+    for second in ("10", "15", "20"):  # a drain retries the same eviction while a PodDisruptionBudget blocks it
+        f.record(at(PARSE(review("CREATE", "pods", "eviction", "Eviction", name="api-1")), f"06:12:{second}"))
+    for name in ("a", "b", "c"):       # three objects are still listed one by one
+        f.record(at(PARSE(review("CREATE", "services", kind="Service", name=name)), "06:12:30"))
+    lines = texts(f.flush_after())
+    assert f"- 🔵 [06:12:00–06:12:05 UTC] {trivy} created 6 × Job in namespace trivy-system: scan-0, scan-1, scan-2 " \
+           "+3 more" in lines
+    assert "- 🟠 [06:12:10–06:12:20 UTC] alice@corp requested eviction of Pod api-1 in namespace payments (x3)" in lines
+    assert sum("created Service" in line for line in lines) == 3
+    assert lines[0] == "Cluster activity: 12 event(s)" and "Workload Changes: 6" in lines
+
+
+def test_every_exec_keeps_its_own_line(feed):
+    f, _ = feed
+    for i in range(5):
+        f.record(PARSE(review("CONNECT", "pods", "exec", obj={"command": ["sh"]}, name=f"api-{i}")))
+    assert sum("exec into Pod" in line for line in texts(f.flush_after())) == 5
+
+
+def test_long_card_keeps_the_most_severe_lines(feed):
+    f, _ = feed
+    for i in range(40):
+        f.record(at(PARSE(review("CREATE", "services", kind="Service", name="api", user=f"user-{i:02d}")), "06:12:10"))
+    f.record(at(PARSE(review("DELETE", "namespaces", kind="Namespace", ns="", name="uat")), "06:12:50"))
+    lines = texts(f.flush_after())
+    assert "... and 11 more line(s). Ask in Teams: @kubesupport activity" in lines
+    assert "- 🔴 [06:12:50 UTC] alice@corp deleted Namespace uat" in lines  # came last, still shown
+    assert lines[0] == "Cluster activity: 41 event(s)" and "Unique Users: 41" in lines
 
 
 def test_status_without_certificate(feed, monkeypatch, tmp_path):
@@ -340,3 +451,98 @@ def test_status_without_certificate(feed, monkeypatch, tmp_path):
     monkeypatch.setattr(activity, "TLS_DIR", str(tmp_path))
     status = f.status()
     assert status["webhook_certificate"] is False and status["targets"] == ["alert-1"]
+
+
+# --- runtime events: what the cluster did in the same window ---
+
+def k8s_event(reason, message, seconds_ago, kind="Pod", name="api-1", ns="payments", count=1):
+    return NS(reason=reason, message=message, count=count, last_timestamp=NOW - timedelta(seconds=seconds_ago),
+              event_time=None, metadata=NS(creation_timestamp=None),
+              involved_object=NS(kind=kind, name=name, namespace=ns))
+
+
+WINDOW = (NOW - timedelta(seconds=60), NOW)
+
+
+def test_restarts_inside_the_window():
+    pods = {"payments": [
+        make_pod("api-1", ns="payments", containers=[container(restarts=12, last_reason="OOMKilled", last_exit=137,
+                                                               finished_ago=20)]),
+        make_pod("api-2", ns="payments", containers=[container(restarts=3, last_reason="Error", last_exit=1,
+                                                               finished_ago=600)]),   # before the window
+        make_pod("job-1", ns="payments", containers=[container(restarts=1, last_reason="Completed", last_exit=0,
+                                                               finished_ago=5)])]}
+    items = runtime.restarts(pods, *WINDOW)
+    assert [i["text"] for i in items] == [
+        "Pod api-1 in namespace payments: container app restarted (OOMKilled, exit code 137), 12 restart(s) so far",
+        "Pod job-1 in namespace payments: container app restarted (Completed, exit code 0), 1 restart(s) so far"]
+    assert [i["severity"] for i in items] == ["warning", "info"] and items[0]["category"] == "runtime"
+
+
+def test_cluster_events_get_plain_names_and_counts():
+    events = [
+        k8s_event("BackOff", "Back-off restarting failed container app in pod api-1", 30, count=37),
+        k8s_event("BackOff", "Back-off restarting failed container app in pod api-1", 10, count=38),
+        k8s_event("BackOff", "Back-off pulling image \"api:9\"", 20, name="api-2"),
+        k8s_event("Failed", "Failed to pull image \"api:9\": not found", 20, name="api-2"),
+        k8s_event("FailedScheduling", "0/3 nodes are available: insufficient memory", 15, name="api-3"),
+        k8s_event("ScalingReplicaSet", "Scaled up replica set api-5d8f7 to 5 from 2", 40, kind="Deployment", name="api"),
+        k8s_event("Evicted", "The node was low on resource: memory", 500, name="old"),   # before the window
+    ]
+    items = {i["text"]: i for i in runtime.cluster_events(events, *WINDOW)}
+    assert "CrashLoopBackOff: Pod api-1 in namespace payments - Back-off restarting failed container app in pod api-1 " \
+           "(seen 38 times)" in items
+    assert any(t.startswith("ImagePullBackOff: Pod api-2") for t in items)
+    assert any(t.startswith("Image pull failed: Pod api-2") for t in items)
+    assert any(t.startswith("Scheduling failed: Pod api-3") for t in items)
+    scaled = next(i for t, i in items.items() if t.startswith("Scaled: Deployment api in namespace payments"))
+    assert scaled["severity"] == "info" and len(items) == 5
+
+
+def test_collect_puts_warnings_first_caps_the_list_and_never_raises(monkeypatch):
+    many = [k8s_event("Unhealthy", "Readiness probe failed", 30, name=f"api-{i}") for i in range(20)]
+    monkeypatch.setattr(tools, "pods_by_namespace", lambda unchecked=None: {})
+    monkeypatch.setattr(tools, "_in_watched", lambda *a, field_selector="", **k: list(many) if "Warning" in field_selector else
+                        [k8s_event("SuccessfulRescale", "New size: 5", 5, kind="HorizontalPodAutoscaler", name="api")])
+    until = NOW.timestamp()
+    items = runtime.collect(until - 60, until)
+    assert len(items) == runtime.MAX_ITEMS + 1 and items[0]["text"].startswith("Probe failed: Pod api-")
+    assert items[-1]["text"] == "9 more runtime event(s) not listed"   # 8 probe failures and the scaling line
+
+    def broken(unchecked=None):
+        raise RuntimeError("api server down")
+    monkeypatch.setattr(tools, "pods_by_namespace", broken)
+    assert runtime.collect(until - 60, until) == []
+
+
+def runtime_feed(monkeypatch, mode, items):
+    monkeypatch.setattr(activity, "RUNTIME_EVENTS", mode)
+    sent, calls, now = [], [], {"t": T0}
+    f = activity.ActivityFeed(notify=sent.append, clock=lambda: now["t"],
+                              runtime_events=lambda since, until: calls.append((since, until)) or list(items))
+    now["t"] += 60
+    return f, sent, calls
+
+
+CRASH = {"category": "runtime", "severity": "warning", "first": datetime(2026, 11, 25, 6, 12, 41, tzinfo=timezone.utc),
+         "last": datetime(2026, 11, 25, 6, 12, 41, tzinfo=timezone.utc),
+         "text": "Pod api-1 in namespace payments: container app restarted (OOMKilled, exit code 137), 12 restart(s) so far"}
+
+
+def test_runtime_events_ride_along_with_activity(monkeypatch):
+    f, sent, calls = runtime_feed(monkeypatch, "with-activity", [CRASH])
+    assert f.flush() is None and calls == []      # nobody did anything: the cluster isn't even asked
+    f.record(at(restart(), "06:13:10"))
+    lines = texts(f.flush())
+    assert calls == [(T0 + 60, T0 + 60)] or len(calls) == 1
+    assert lines.index("📦 Workload Activities") < lines.index("🔄 Runtime Events") < lines.index("Summary")
+    assert f"- 🟠 [06:12:41 UTC] {CRASH['text']}" in lines
+    assert lines[0] == "Cluster activity: 2 event(s)" and "Runtime Events: 1" in lines
+
+
+def test_runtime_events_alone_or_never(monkeypatch):
+    f, sent, calls = runtime_feed(monkeypatch, "always", [CRASH])
+    assert "🔄 Runtime Events" in texts(f.flush()) and len(sent) == 1
+    f, sent, calls = runtime_feed(monkeypatch, "off", [CRASH])
+    f.record(restart())
+    assert "🔄 Runtime Events" not in texts(f.flush()) and calls == []
