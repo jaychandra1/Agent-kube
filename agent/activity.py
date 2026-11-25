@@ -76,13 +76,13 @@ ADMIN = {"nodes", "networkpolicies", "storageclasses", "priorityclasses", "ingre
          "customresourcedefinitions", "persistentvolumes", "clusteroperators", "clusterversions"}
 SCALE_KINDS = {"deployments": "Deployment", "statefulsets": "StatefulSet", "replicasets": "ReplicaSet"}
 # sections of the card, in this order. Everything that fits nowhere else is an API activity.
-CATEGORIES = [("access", "🔐 Authentication & Access"),
-              ("security", "👤 RBAC & Security Changes"),
-              ("workload", "📦 Workload Activities"),
-              ("runtime", "🔄 Runtime Events"),
-              ("config", "⚙️ Configuration Changes"),
-              ("api", "🌐 API Activities"),
-              ("admin", "🚨 Administrative Actions")]
+CATEGORIES = [("access", "Authentication & Access"),
+              ("security", "RBAC & Security Changes"),
+              ("workload", "Workload Activities"),
+              ("runtime", "Runtime Events"),
+              ("config", "Configuration Changes"),
+              ("api", "API Activities"),
+              ("admin", "Administrative Actions")]
 
 # Severity. Critical: these hand out cluster-wide rights or change how the whole cluster behaves.
 CRITICAL = {"clusterrolebindings", "securitycontextconstraints", "storageclasses", "priorityclasses",
@@ -90,7 +90,6 @@ CRITICAL = {"clusterrolebindings", "securitycontextconstraints", "storageclasses
 CRITICAL_WHEN_DELETED = {"namespaces", "nodes", "persistentvolumes"}
 ROUTINE_WHEN_CREATED = {"jobs", "pods", "configmaps", "namespaces"}   # info, like every created "api" object
 SEVERITY_RANK = {"critical": 0, "warning": 1, "info": 2}
-SEVERITY_MARK = {"critical": "🔴", "warning": "🟠", "info": "🔵"}
 
 RESTARTED_AT = "kubectl.kubernetes.io/restartedAt"     # what `kubectl rollout restart` sets on the pod template
 # these change with every apply or on their own, they say nothing about what somebody did
@@ -99,7 +98,13 @@ NOISY_ANNOTATIONS = {"kubectl.kubernetes.io/last-applied-configuration", "deploy
                      "meta.helm.sh/release-name", "meta.helm.sh/release-namespace"}
 DATA_SECTIONS = ("data", "binaryData", "stringData")
 HELM_RELEASE = re.compile(r"^sh\.helm\.release\.v1\.(.+)\.v(\d+)$")   # helm keeps each revision in a Secret
-VERBS = {"evicted": "requested eviction of"}
+VERBS = {"evicted": "requested eviction of"}     # in a sentence: "alice requested eviction of Pod x"
+HEADLINE = {"evicted": "Eviction requested for", "exec": "Exec into", "attach": "Attach to",
+            "port-forward": "Port-forward to", "debug": "Debug container started in"}   # the rest: Created, Restarted, ...
+SERVICE_ACCOUNT = "system:serviceaccount:"
+_ASSUMED_ROLE = re.compile(r"^arn:aws[\w-]*:sts::\d+:assumed-role/([^/]+)/(.+)$")
+_IAM_USER = re.compile(r"^arn:aws[\w-]*:iam::\d+:user/(?:.*/)?([^/]+)$")
+_SSO_ROLE = re.compile(r"^AWSReservedSSO_(.+)_[0-9a-f]{16}$")
 
 
 def tls_files() -> tuple[str, str] | None:
@@ -355,31 +360,64 @@ def parse_admission(review: dict) -> dict | None:
 
 
 def who(event: dict) -> str:
+    """The caller the way people know them. The full user name stays in the event.
+      system:serviceaccount:ci:deployer            -> ci/deployer (service account)
+      arn:aws:sts::<account>:assumed-role/AWSReservedSSO_Admin_<id>/<session>, IAM session jaya@corp
+                                                   -> jaya@corp (Admin)
+      arn:aws:iam::<account>:user/ravi             -> ravi (IAM user)"""
     user, session = event.get("user") or "unknown", event.get("session") or ""
+    if user.startswith(SERVICE_ACCOUNT):
+        namespace, _, name = user[len(SERVICE_ACCOUNT):].partition(":")
+        return f"{namespace}/{name} (service account)"
+    role = _ASSUMED_ROLE.match(user)
+    if role:
+        sso = _SSO_ROLE.match(role.group(1))
+        return f"{session or role.group(2)} ({sso.group(1) if sso else role.group(1)})"
+    iam = _IAM_USER.match(user)
+    if iam:
+        return f"{iam.group(1)} (IAM user)"
     return f"{user} ({session})" if session and session.lower() not in user.lower() else user
 
 
+def _target(event: dict) -> str:
+    return f"{event.get('kind', '')} {event.get('name', '')}".strip()
+
+
+def _tail(event: dict) -> str:
+    """What comes after the object: what changed, or for exec the container and the command."""
+    if event.get("category") != "access":
+        return f" ({event['detail']})" if event.get("detail") else ""
+    if event.get("action") == "debug":
+        extra = ", ".join(x for x in (event.get("container"), event.get("image")) if x)
+        tail = f" ({extra})" if extra else ""
+    else:
+        tail = f" (container {event['container']})" if event.get("container") else ""
+    if event.get("command"):
+        tail += f": `{event['command']}`"
+    if event.get("ports"):
+        tail += f" ports {event['ports']}"
+    return tail
+
+
 def describe(event: dict) -> str:
-    """One line: 'alice@corp restarted Deployment api in namespace payments (rollout restart)'"""
-    target = f"{event.get('kind', '')} {event.get('name', '')}".strip()
-    if event.get("namespace"):
-        target += f" in namespace {event['namespace']}"
-    action, detail = event.get("action", ""), event.get("detail", "")
+    """All of it in one line: 'alice@corp restarted Deployment api in namespace payments (rollout restart)'"""
+    action = event.get("action", "")
     if event.get("category") == "access":
-        if action == "debug":
-            line = f"{who(event)} started a debug container in {target}"
-            extra = ", ".join(x for x in (event.get("container"), event.get("image")) if x)
-            line += f" ({extra})" if extra else ""
-        else:
-            line = f"{who(event)} {action} into {target}"
-            if event.get("container"):
-                line += f" (container {event['container']})"
-        if event.get("command"):
-            line += f": `{event['command']}`"
-        if event.get("ports"):
-            line += f" ports {event['ports']}"
-        return line
-    return f"{who(event)} {VERBS.get(action, action)} {target}" + (f" ({detail})" if detail else "")
+        verb = "started a debug container in" if action == "debug" else f"{action} into"
+    else:
+        verb = VERBS.get(action, action)
+    where = f" in namespace {event['namespace']}" if event.get("namespace") else ""
+    return f"{who(event)} {verb} {_target(event)}{where}{_tail(event)}"
+
+
+def headline(event: dict) -> str:
+    """What happened, for the card: 'Restarted Deployment api (rollout restart)'. Who and where go in byline()."""
+    action = event.get("action", "")
+    return f"{HEADLINE.get(action, action.capitalize())} {_target(event)}{_tail(event)}"
+
+
+def byline(event: dict) -> str:
+    return who(event) + (f" · namespace {event['namespace']}" if event.get("namespace") else "")
 
 
 # --- from events to the lines and numbers on the card ---
@@ -395,27 +433,26 @@ def _fold(events: list[dict]) -> list[dict]:
     for e in events:
         category = e.get("category") if e.get("category") in dict(CATEGORIES) else "api"
         entry = same.setdefault((category, describe(e)), {
-            "category": category, "text": describe(e), "count": 0, "severity": e.get("severity", "info"),
-            "first": e.get("time"), "last": e.get("time"), "name": e.get("name", ""),
-            "bulk": (category, who(e), e.get("action"), e.get("kind"), e.get("namespace"))})
+            "category": category, "title": headline(e), "meta": byline(e), "count": 0,
+            "severity": e.get("severity", "info"), "first": e.get("time"), "last": e.get("time"),
+            "name": e.get("name", ""), "bulk": (category, who(e), e.get("action"), e.get("kind"), e.get("namespace"))})
         entry["count"] += 1
         entry["last"] = e.get("time") or entry["last"]
     by_bulk = {}
     for entry in same.values():
         by_bulk.setdefault(entry["bulk"], []).append(entry)
     lines = []
-    for (category, caller, action, kind, namespace), entries in by_bulk.items():
+    for (category, _caller, action, kind, _namespace), entries in by_bulk.items():
         if category == "access" or len(entries) < BULK:   # every exec stays its own line
             for entry in entries:
-                entry["text"] += f" (x{entry['count']})" if entry["count"] > 1 else ""
+                entry["title"] += f" (x{entry['count']})" if entry["count"] > 1 else ""
             lines += entries
             continue
         total = sum(entry["count"] for entry in entries)
-        where = f" in namespace {namespace}" if namespace else ""
+        verb = HEADLINE.get(action, str(action or "").capitalize())
         lines.append({"category": category, "severity": _worst(entry["severity"] for entry in entries),
-                      "first": entries[0]["first"], "last": entries[-1]["last"],
-                      "text": f"{caller} {VERBS.get(action, action)} {total} × {kind}{where}: "
-                              f"{_some([entry['name'] for entry in entries], 3)}"})
+                      "first": entries[0]["first"], "last": entries[-1]["last"], "meta": entries[0]["meta"],
+                      "title": f"{verb} {total} × {kind}: {_some([entry['name'] for entry in entries], 3)}"})
     return lines
 
 
@@ -424,30 +461,43 @@ def _at(line: dict) -> float:
     return when.timestamp() if when else 0.0
 
 
-def _render(line: dict) -> str:
-    first, last = timefmt.clock(line.get("first"), zone=False), timefmt.clock(line.get("last"))
-    when = f"[{first}–{last}] " if first and first != timefmt.clock(line.get("last"), zone=False) else \
-        (f"[{last}] " if last else "")
-    return f"{SEVERITY_MARK.get(line.get('severity'), SEVERITY_MARK['info'])} {when}{line['text']}"
+def _when(line: dict) -> str:
+    """'12:34:55', or '12:34:55–12:35:04' for a folded line. The zone is in the card's time window."""
+    first, last = timefmt.clock(line.get("first"), zone=False), timefmt.clock(line.get("last"), zone=False)
+    return f"{first}–{last}" if first and last and first != last else (last or first)
 
 
-def _summary(events: list[dict], lines: list[dict]) -> list[tuple[str, str]]:
-    callers = {who(e) for e in events}
-    accounts = {c for c in callers if c.startswith("system:serviceaccount:")}
+def card_sections(lines: list[dict]) -> tuple[list, int, str]:
+    """(sections for the card, lines left out, worst severity). When there are more lines than
+    fit, the most severe survive; inside a section they are in time order."""
+    ranked = sorted(lines, key=lambda line: (SEVERITY_RANK.get(line.get("severity"), 2), _at(line)))
+    shown = sorted(ranked[:MAX_CARD_LINES], key=_at)
+    sections = []
+    for category, title in CATEGORIES:
+        rows = [{"severity": line.get("severity", "info"), "when": _when(line), "title": line["title"],
+                 "meta": line.get("meta", "")} for line in shown if line["category"] == category]
+        if rows:
+            sections.append({"key": category, "title": title, "rows": rows})
+    return sections, len(lines) - len(shown), _worst(line.get("severity") for line in lines)
+
+
+def _summary(events: list[dict], lines: list[dict]) -> dict:
+    """The numbers under the card: {"tiles": [(label, number), ...], "severity": {name: lines}}."""
+    callers = {(e.get("user") or "unknown", e.get("session") or "") for e in events}
+    accounts = {c for c in callers if c[0].startswith(SERVICE_ACCOUNT)}
     per = {category: sum(1 for e in events if e.get("category") == category) for category, _ in CATEGORIES}
     per["runtime"] = sum(1 for line in lines if line["category"] == "runtime")
-    counts = {s: sum(1 for line in lines if line.get("severity", "info") == s) for s in SEVERITY_RANK}
-    summary = [("Unique Users", str(len(callers - accounts))), ("Service Accounts", str(len(accounts))),
-               ("Security Changes", str(per["security"])), ("Workload Changes", str(per["workload"])),
-               ("Configuration Changes", str(per["config"])), ("Runtime Events", str(per["runtime"]))]
+    tiles = [("Unique Users", len(callers - accounts)), ("Service Accounts", len(accounts)),
+             ("Workload Changes", per["workload"]), ("Configuration Changes", per["config"]),
+             ("Security Changes", per["security"]), ("Runtime Events", per["runtime"])]
     # the rest only when there is something to count
-    summary += [(label, str(per[category])) for category, label in (
+    tiles += [(label, per[category]) for category, label in (
         ("access", "Pod Access (exec)"), ("admin", "Administrative Actions")) if per[category]]
     other = len(events) - sum(per[c] for c in ("security", "workload", "config", "access", "admin"))
     if other:
-        summary.append(("Other API Changes", str(other)))
-    summary.append(("Severity", " · ".join(f"{SEVERITY_MARK[s]} {counts[s]} {s}" for s in SEVERITY_RANK)))
-    return summary
+        tiles.append(("Other API Changes", other))
+    return {"tiles": tiles,
+            "severity": {s: sum(1 for line in lines if line.get("severity", "info") == s) for s in SEVERITY_RANK}}
 
 
 # --- batching ---
@@ -496,13 +546,8 @@ class ActivityFeed:
         if not events and not cluster:
             return None
         lines = _fold(events) + cluster
-        # the most severe lines survive the cut, then they go back into their sections by time
-        lines.sort(key=lambda line: (SEVERITY_RANK.get(line.get("severity"), 2), _at(line)))
-        shown = sorted(lines[:MAX_CARD_LINES], key=_at)
-        sections = [(title, [_render(line) for line in shown if line["category"] == category])
-                    for category, title in CATEGORIES]
-        card = cards.activity_card([s for s in sections if s[1]], total=len(events) + len(cluster),
-                                   more=len(lines) - len(shown), severity=_worst(line.get("severity") for line in lines),
+        sections, more, worst = card_sections(lines)
+        card = cards.activity_card(sections, total=len(events) + len(cluster), more=more, severity=worst,
                                    start=since, end=now, summary=_summary(events, lines))
         self._notify(card)
         self.last_sent = self._clock()

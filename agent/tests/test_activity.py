@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 
@@ -6,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import activity
+import cards
 import runtime
 import tools
 from conftest import NOW, container, make_pod
@@ -81,6 +83,22 @@ def test_iam_session_tells_people_on_a_shared_role_apart():
     assert "123456789012" not in json.dumps(e)  # the account id and ARN are not kept
     own = PARSE(review("DELETE", "pods", kind="Pod", user="ravi@corp", extra=extra))
     assert activity.describe(own).startswith("ravi@corp deleted Pod")
+
+
+@pytest.mark.parametrize("user,session,shown", [
+    # EKS access entries name people by ARN: show the person and the role, never the account id
+    ("arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_AdministratorAccess_597c34e96be3f09a/jaya.devops-corp.io",
+     "jaya.devops@corp.io", "jaya.devops@corp.io (AdministratorAccess)"),
+    ("arn:aws:sts::123456789012:assumed-role/ci-deploy/GitHubActions", "", "GitHubActions (ci-deploy)"),
+    ("arn:aws:iam::123456789012:user/team/ravi", "", "ravi (IAM user)"),
+    ("system:serviceaccount:trivy-system:trivy-operator", "", "trivy-system/trivy-operator (service account)"),
+    ("kubernetes-admin", "", "kubernetes-admin"),
+])
+def test_callers_are_shown_the_way_people_know_them(user, session, shown):
+    e = PARSE(review("DELETE", "pods", kind="Pod", user=user, extra={"sessionName": [session]} if session else None))
+    assert activity.who(e) == shown and e["user"] == user   # the event keeps the full name
+    assert activity.describe(e) == f"{shown} deleted Pod api in namespace payments"
+    assert activity.headline(e) == "Deleted Pod api" and activity.byline(e) == f"{shown} · namespace payments"
 
 
 # --- created / deleted, filters ---
@@ -347,12 +365,57 @@ def feed(monkeypatch):
     return f, sent
 
 
+def walk(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from walk(value)
+
+
 def texts(card) -> list[str]:
+    return [n["text"] for n in walk(card["body"]) if n.get("type") == "TextBlock" and n["text"] != "●"]
+
+
+def icons(card) -> list[str]:
+    return [n["name"] for n in walk(card["body"]) if n.get("type") == "Icon"]
+
+
+def rows(card) -> list[tuple]:
+    """(what happened, the line under it, severity) for every action row on the card."""
+    look = {"ErrorCircle": "critical", "Warning": "warning", "Info": "info",
+            "Attention": "critical", "Accent": "info"}
     out = []
-    for block in card["body"]:
-        out += [i["text"] for i in block.get("items", [])] + [f"{x['title']}: {x['value']}" for x in block.get("facts", [])]
-        out += block["text"].split("\n") if "text" in block else []
+    for n in walk(card["body"]):
+        columns = n.get("columns") if n.get("type") == "ColumnSet" else None
+        if not columns or len(columns) != 2 or columns[1].get("width") != "stretch":
+            continue
+        mark, lines = columns[0]["items"][0], columns[1]["items"]
+        severity = look.get(mark.get("name") or mark.get("color"))
+        out.append((lines[0]["text"], lines[1]["text"] if len(lines) > 1 else "", severity))
     return out
+
+
+def section_titles(card) -> list[str]:
+    """Section headers are the rows with a line above them: icon, title, number of rows."""
+    return [next(c for c in n["columns"] if c["width"] == "stretch")["items"][0]["text"]
+            for n in walk(card["body"]) if n.get("type") == "ColumnSet" and n.get("separator")]
+
+
+def tiles(card) -> dict:
+    return {n["items"][1]["text"]: n["items"][0]["text"] for n in walk(card["body"])
+            if n.get("type") == "Column" and len(n.get("items") or []) == 2 and n["items"][0].get("size") == "ExtraLarge"}
+
+
+def busy_minute(f):
+    f.record(at(restart(), "06:12:28"))
+    f.record(at(update("configmaps", "ConfigMap", {"data": {"A": "1"}}, {"data": {"A": "2"}}, name="api-config"), "06:12:31"))
+    f.record(at(PARSE(review("CONNECT", "pods", "exec", obj={"command": ["sh"]}, name="api-1")), "06:12:40"))
+    f.record(at(PARSE(review("CREATE", "clusterrolebindings", kind="ClusterRoleBinding", ns="", name="temp-admin",
+                             user="system:serviceaccount:ci:deployer")), "06:12:55"))
+    f.record(at(PARSE(review("CREATE", "services", kind="Service", name="api-public")), "06:12:58"))
 
 
 def test_webhook_always_allows_and_records(feed):
@@ -366,31 +429,54 @@ def test_webhook_always_allows_and_records(feed):
     assert bad.status_code == 200 and bad.json()["response"]["allowed"] is True
 
 
-def test_card_shows_window_sections_times_and_summary(feed):
+def test_card_shows_window_sections_rows_and_summary(feed):
     f, sent = feed
-    f.record(at(restart(), "06:12:28"))
-    f.record(at(update("configmaps", "ConfigMap", {"data": {"A": "1"}}, {"data": {"A": "2"}}, name="api-config"), "06:12:31"))
-    f.record(at(PARSE(review("CONNECT", "pods", "exec", obj={"command": ["sh"]}, name="api-1")), "06:12:40"))
-    f.record(at(PARSE(review("CREATE", "clusterrolebindings", kind="ClusterRoleBinding", ns="", name="temp-admin",
-                             user="system:serviceaccount:ci:deployer")), "06:12:55"))
-    f.record(at(PARSE(review("CREATE", "services", kind="Service", name="api-public")), "06:12:58"))
-    lines = texts(f.flush_after(60))
+    busy_minute(f)
+    card = f.flush_after(60)
+    shown = texts(card)
 
-    assert lines[0] == "Cluster activity: 5 event(s)"
-    assert "Time Window: 2026-11-25 06:12:00 UTC → 06:13:00 UTC" in lines and "Duration: 1 min" in lines
-    titles = ["🔐 Authentication & Access", "👤 RBAC & Security Changes", "📦 Workload Activities",
-              "⚙️ Configuration Changes", "🌐 API Activities", "Summary"]
-    assert [line for line in lines if line in titles] == titles  # in this order, empty sections left out
-    assert "- 🟠 [06:12:28 UTC] alice@corp restarted Deployment api in namespace payments (rollout restart)" in lines
-    assert "- 🟠 [06:12:40 UTC] alice@corp exec into Pod api-1 in namespace payments: `sh`" in lines
-    assert "- 🔴 [06:12:55 UTC] system:serviceaccount:ci:deployer created ClusterRoleBinding temp-admin" in lines
-    assert "- 🔵 [06:12:58 UTC] alice@corp created Service api-public in namespace payments" in lines
-    for fact in ("Unique Users: 1", "Service Accounts: 1", "Security Changes: 1", "Workload Changes: 1",
-                 "Configuration Changes: 1", "Runtime Events: 0", "Pod Access (exec): 1", "Other API Changes: 1",
-                 "Severity: 🔴 1 critical · 🟠 3 warning · 🔵 1 info"):
-        assert fact in lines, fact
-    assert sent[0]["body"][0]["style"] == "attention"  # one critical line makes the card red
+    assert shown[:3] == ["Cluster activity", "5 events", "CRITICAL"]   # banner: title, count, worst severity
+    assert "read-only notice" not in json.dumps(card)
+    for part in ("Time Window", "2026-11-25 06:12:00 UTC → 06:13:00 UTC", "Duration", "1 min"):
+        assert part in shown, part
+    assert section_titles(card) == ["Authentication & Access", "RBAC & Security Changes", "Workload Activities",
+                                    "Configuration Changes", "API Activities"]  # empty sections are left out
+    assert shown.index("API Activities") < shown.index("Summary")
+    assert rows(card) == [
+        ("Exec into Pod api-1: `sh`", "06:12:40 · alice@corp · namespace payments", "warning"),
+        ("Created ClusterRoleBinding temp-admin", "06:12:55 · ci/deployer (service account)", "critical"),
+        ("Restarted Deployment api (rollout restart)", "06:12:28 · alice@corp · namespace payments", "warning"),
+        ("Changed ConfigMap api-config (keys: A)", "06:12:31 · alice@corp · namespace payments", "warning"),
+        ("Created Service api-public", "06:12:58 · alice@corp · namespace payments", "info")]
+    assert tiles(card) == {"Unique Users": "1", "Service Accounts": "1", "Workload Changes": "1",
+                           "Configuration Changes": "1", "Security Changes": "1", "Runtime Events": "0",
+                           "Pod Access (exec)": "1", "Other API Changes": "1"}
+    assert {"1 critical", "3 warning", "1 info"} <= set(shown)
+    assert sent[0]["body"][0]["style"] == "attention"  # one critical line makes the banner red
     assert f.flush() is None  # nothing new
+
+
+def test_fluent_icons_and_no_emoji(feed):
+    f, _ = feed
+    busy_minute(f)
+    card = f.flush_after()
+    assert card["version"] == "1.5"   # the Icon element needs it
+    assert {"ClipboardTaskList", "Clock", "Timer", "Key", "ShieldLock", "Cube", "Settings", "PlugConnected",
+            "ErrorCircle", "Warning", "Info"} <= set(icons(card))
+    marks = [n for n in walk(card["body"]) if n.get("type") == "Icon"]
+    assert all(n["fallback"] for n in marks)  # a client without the Icon element shows this, or drops the icon
+    assert any(isinstance(n["fallback"], dict) and n["fallback"]["text"] == "●" for n in marks)
+    assert not re.search("[\U0001F300-\U0001FAFF☀-➿]", json.dumps(card, ensure_ascii=False))
+
+
+def test_plain_style_has_no_icons_and_the_old_schema(feed, monkeypatch):
+    monkeypatch.setattr(cards, "CARD_STYLE", "plain")
+    f, _ = feed
+    busy_minute(f)
+    card = f.flush_after()
+    assert card["version"] == "1.2" and icons(card) == [] and "showBorder" not in json.dumps(card)
+    assert [severity for _, _, severity in rows(card)] == ["warning", "critical", "warning", "warning", "info"]
+    assert tiles(card)["Unique Users"] == "1" and "Workload Activities" in section_titles(card)
 
 
 def test_header_colour_follows_the_worst_severity(feed):
@@ -400,14 +486,15 @@ def test_header_colour_follows_the_worst_severity(feed):
     f.record(restart())
     f.flush_after()
     assert [card["body"][0]["style"] for card in sent] == ["accent", "warning"]
+    assert [texts(card)[1:3] for card in sent] == [["1 event", "INFO"], ["1 event", "WARNING"]]
 
 
 def test_window_is_the_time_since_the_last_card(feed):
     f, _ = feed
     assert f.flush_after(60) is None          # a quiet minute still moves the window on
     f.record(PARSE(review("CREATE", "services", kind="Service")))
-    lines = texts(f.flush_after(90))
-    assert "Time Window: 2026-11-25 06:13:00 UTC → 06:14:30 UTC" in lines and "Duration: 1 min 30 s" in lines
+    shown = texts(f.flush_after(90))
+    assert "2026-11-25 06:13:00 UTC → 06:14:30 UTC" in shown and "1 min 30 s" in shown
 
 
 def test_repeats_and_bulk_actions_are_folded(feed):
@@ -420,19 +507,21 @@ def test_repeats_and_bulk_actions_are_folded(feed):
         f.record(at(PARSE(review("CREATE", "pods", "eviction", "Eviction", name="api-1")), f"06:12:{second}"))
     for name in ("a", "b", "c"):       # three objects are still listed one by one
         f.record(at(PARSE(review("CREATE", "services", kind="Service", name=name)), "06:12:30"))
-    lines = texts(f.flush_after())
-    assert f"- 🔵 [06:12:00–06:12:05 UTC] {trivy} created 6 × Job in namespace trivy-system: scan-0, scan-1, scan-2 " \
-           "+3 more" in lines
-    assert "- 🟠 [06:12:10–06:12:20 UTC] alice@corp requested eviction of Pod api-1 in namespace payments (x3)" in lines
-    assert sum("created Service" in line for line in lines) == 3
-    assert lines[0] == "Cluster activity: 12 event(s)" and "Workload Changes: 6" in lines
+    card = f.flush_after()
+    listed = rows(card)
+    assert ("Created 6 × Job: scan-0, scan-1, scan-2 +3 more",
+            "06:12:00–06:12:05 · trivy-system/trivy-operator (service account) · namespace trivy-system", "info") in listed
+    assert ("Eviction requested for Pod api-1 (x3)", "06:12:10–06:12:20 · alice@corp · namespace payments",
+            "warning") in listed
+    assert sum(title.startswith("Created Service") for title, _, _ in listed) == 3
+    assert texts(card)[1] == "12 events" and tiles(card)["Workload Changes"] == "6"
 
 
 def test_every_exec_keeps_its_own_line(feed):
     f, _ = feed
     for i in range(5):
         f.record(PARSE(review("CONNECT", "pods", "exec", obj={"command": ["sh"]}, name=f"api-{i}")))
-    assert sum("exec into Pod" in line for line in texts(f.flush_after())) == 5
+    assert sum(title.startswith("Exec into Pod") for title, _, _ in rows(f.flush_after())) == 5
 
 
 def test_long_card_keeps_the_most_severe_lines(feed):
@@ -440,10 +529,28 @@ def test_long_card_keeps_the_most_severe_lines(feed):
     for i in range(40):
         f.record(at(PARSE(review("CREATE", "services", kind="Service", name="api", user=f"user-{i:02d}")), "06:12:10"))
     f.record(at(PARSE(review("DELETE", "namespaces", kind="Namespace", ns="", name="uat")), "06:12:50"))
-    lines = texts(f.flush_after())
-    assert "... and 11 more line(s). Ask in Teams: @kubesupport activity" in lines
-    assert "- 🔴 [06:12:50 UTC] alice@corp deleted Namespace uat" in lines  # came last, still shown
-    assert lines[0] == "Cluster activity: 41 event(s)" and "Unique Users: 41" in lines
+    card = f.flush_after()
+    kept = rows(card)
+    assert len(kept) <= activity.MAX_CARD_LINES   # 30 lines at most, fewer when they don't fit a Teams message
+    assert f"... and {41 - len(kept)} more. Ask in Teams: @kubesupport activity" in texts(card)
+    assert ("Deleted Namespace uat", "06:12:50 · alice@corp", "critical") in kept  # came last, still shown
+    assert texts(card)[1] == "41 events" and tiles(card)["Unique Users"] == "41"
+
+
+def test_card_never_passes_the_teams_size_limit(feed):
+    f, _ = feed
+    keys = {f"SETTING_WITH_A_RATHER_LONG_NAME_{i:02d}": "1" for i in range(8)}
+    for i in range(30):   # 30 different long lines: more than fits in one Teams message
+        f.record(at(update("configmaps", "ConfigMap", {"data": {}}, {"data": keys}, name=f"config-{i:02d}",
+                           user=f"someone-with-a-long-name-{i:02d}@corp.example"), "06:12:10"))
+    f.record(at(PARSE(review("DELETE", "namespaces", kind="Namespace", ns="", name="uat")), "06:12:50"))
+    card = f.flush_after()
+    assert len(json.dumps(cards.message(card))) <= cards.MAX_CARD_BYTES
+    kept = rows(card)
+    left_out = next(t for t in texts(card) if t.startswith("... and "))
+    assert 10 < len(kept) < 31 and left_out == f"... and {31 - len(kept)} more. Ask in Teams: @kubesupport activity"
+    assert ("Deleted Namespace uat", "06:12:50 · alice@corp", "critical") in kept   # the least severe rows go first
+    assert tiles(card)["Configuration Changes"] == "31" and "0 info" in texts(card)  # the summary is never cut
 
 
 def test_status_without_certificate(feed, monkeypatch, tmp_path):
@@ -473,9 +580,9 @@ def test_restarts_inside_the_window():
         make_pod("job-1", ns="payments", containers=[container(restarts=1, last_reason="Completed", last_exit=0,
                                                                finished_ago=5)])]}
     items = runtime.restarts(pods, *WINDOW)
-    assert [i["text"] for i in items] == [
-        "Pod api-1 in namespace payments: container app restarted (OOMKilled, exit code 137), 12 restart(s) so far",
-        "Pod job-1 in namespace payments: container app restarted (Completed, exit code 0), 1 restart(s) so far"]
+    assert [(i["title"], i["meta"]) for i in items] == [
+        ("Restarted: Pod api-1, container app (OOMKilled, exit code 137)", "namespace payments · 12 restart(s) so far"),
+        ("Restarted: Pod job-1, container app (Completed, exit code 0)", "namespace payments · 1 restart(s) so far")]
     assert [i["severity"] for i in items] == ["warning", "info"] and items[0]["category"] == "runtime"
 
 
@@ -487,16 +594,17 @@ def test_cluster_events_get_plain_names_and_counts():
         k8s_event("Failed", "Failed to pull image \"api:9\": not found", 20, name="api-2"),
         k8s_event("FailedScheduling", "0/3 nodes are available: insufficient memory", 15, name="api-3"),
         k8s_event("ScalingReplicaSet", "Scaled up replica set api-5d8f7 to 5 from 2", 40, kind="Deployment", name="api"),
+        k8s_event("NodeNotReady", "Node is not ready", 25, kind="Node", name="ip-10-0-1-1", ns=""),
         k8s_event("Evicted", "The node was low on resource: memory", 500, name="old"),   # before the window
     ]
-    items = {i["text"]: i for i in runtime.cluster_events(events, *WINDOW)}
-    assert "CrashLoopBackOff: Pod api-1 in namespace payments - Back-off restarting failed container app in pod api-1 " \
-           "(seen 38 times)" in items
-    assert any(t.startswith("ImagePullBackOff: Pod api-2") for t in items)
-    assert any(t.startswith("Image pull failed: Pod api-2") for t in items)
-    assert any(t.startswith("Scheduling failed: Pod api-3") for t in items)
-    scaled = next(i for t, i in items.items() if t.startswith("Scaled: Deployment api in namespace payments"))
-    assert scaled["severity"] == "info" and len(items) == 5
+    items = {i["title"]: i for i in runtime.cluster_events(events, *WINDOW)}
+    assert items["CrashLoopBackOff: Pod api-1"]["meta"] == \
+        "namespace payments · Back-off restarting failed container app in pod api-1 · seen 38 times"
+    assert {"ImagePullBackOff: Pod api-2", "Image pull failed: Pod api-2", "Scheduling failed: Pod api-3"} <= set(items)
+    assert items["Node not ready: Node ip-10-0-1-1"]["meta"] == "Node is not ready"   # no namespace for a node
+    scaled = items["Scaled: Deployment api"]
+    assert scaled["severity"] == "info" and scaled["meta"].startswith("namespace payments · Scaled up replica set")
+    assert len(items) == 6
 
 
 def test_collect_puts_warnings_first_caps_the_list_and_never_raises(monkeypatch):
@@ -506,8 +614,8 @@ def test_collect_puts_warnings_first_caps_the_list_and_never_raises(monkeypatch)
                         [k8s_event("SuccessfulRescale", "New size: 5", 5, kind="HorizontalPodAutoscaler", name="api")])
     until = NOW.timestamp()
     items = runtime.collect(until - 60, until)
-    assert len(items) == runtime.MAX_ITEMS + 1 and items[0]["text"].startswith("Probe failed: Pod api-")
-    assert items[-1]["text"] == "9 more runtime event(s) not listed"   # 8 probe failures and the scaling line
+    assert len(items) == runtime.MAX_ITEMS + 1 and items[0]["title"].startswith("Probe failed: Pod api-")
+    assert items[-1]["title"] == "9 more runtime event(s) not listed"   # 8 probe failures and the scaling line
 
     def broken(unchecked=None):
         raise RuntimeError("api server down")
@@ -526,23 +634,25 @@ def runtime_feed(monkeypatch, mode, items):
 
 CRASH = {"category": "runtime", "severity": "warning", "first": datetime(2026, 11, 25, 6, 12, 41, tzinfo=timezone.utc),
          "last": datetime(2026, 11, 25, 6, 12, 41, tzinfo=timezone.utc),
-         "text": "Pod api-1 in namespace payments: container app restarted (OOMKilled, exit code 137), 12 restart(s) so far"}
+         "title": "Restarted: Pod api-1, container app (OOMKilled, exit code 137)",
+         "meta": "namespace payments · 12 restart(s) so far"}
 
 
 def test_runtime_events_ride_along_with_activity(monkeypatch):
     f, sent, calls = runtime_feed(monkeypatch, "with-activity", [CRASH])
     assert f.flush() is None and calls == []      # nobody did anything: the cluster isn't even asked
     f.record(at(restart(), "06:13:10"))
-    lines = texts(f.flush())
-    assert calls == [(T0 + 60, T0 + 60)] or len(calls) == 1
-    assert lines.index("📦 Workload Activities") < lines.index("🔄 Runtime Events") < lines.index("Summary")
-    assert f"- 🟠 [06:12:41 UTC] {CRASH['text']}" in lines
-    assert lines[0] == "Cluster activity: 2 event(s)" and "Runtime Events: 1" in lines
+    card = f.flush()
+    shown = texts(card)
+    assert calls == [(T0 + 60, T0 + 60)]
+    assert section_titles(card) == ["Workload Activities", "Runtime Events"]
+    assert (CRASH["title"], "06:12:41 · namespace payments · 12 restart(s) so far", "warning") in rows(card)
+    assert shown[1] == "2 events" and tiles(card)["Runtime Events"] == "1" and "Pulse" in icons(card)
 
 
 def test_runtime_events_alone_or_never(monkeypatch):
     f, sent, calls = runtime_feed(monkeypatch, "always", [CRASH])
-    assert "🔄 Runtime Events" in texts(f.flush()) and len(sent) == 1
+    assert section_titles(f.flush()) == ["Runtime Events"] and len(sent) == 1
     f, sent, calls = runtime_feed(monkeypatch, "off", [CRASH])
     f.record(restart())
-    assert "🔄 Runtime Events" not in texts(f.flush()) and calls == []
+    assert section_titles(f.flush()) == ["Workload Activities"] and calls == []

@@ -35,8 +35,9 @@ def _label(reason: str, message: str) -> str:
     return LABELS.get(reason, reason)
 
 
-def _item(first, last, severity: str, text: str) -> dict:
-    return {"category": "runtime", "severity": severity, "first": first, "last": last, "text": text}
+def _item(first, last, severity: str, title: str, meta: str = "") -> dict:
+    """One line for the card: title says what happened to which object, meta where and why."""
+    return {"category": "runtime", "severity": severity, "first": first, "last": last, "title": title, "meta": meta}
 
 
 def restarts(pods_by_ns: dict, since: datetime, until: datetime) -> list[dict]:
@@ -51,8 +52,9 @@ def restarts(pods_by_ns: dict, since: datetime, until: datetime) -> list[dict]:
                     continue
                 reason = last.reason or "Error"
                 items.append(_item(at, at, "info" if reason == "Completed" else "warning",
-                                   f"Pod {p.metadata.name} in namespace {ns}: container {c.name} restarted "
-                                   f"({reason}, exit code {last.exit_code}), {c.restart_count} restart(s) so far"))
+                                   f"Restarted: Pod {p.metadata.name}, container {c.name} "
+                                   f"({reason}, exit code {last.exit_code})",
+                                   f"namespace {ns} · {c.restart_count} restart(s) so far"))
     return items
 
 
@@ -71,12 +73,13 @@ def cluster_events(events: list, since: datetime, until: datetime) -> list[dict]
         g["message"] = (e.message or "").strip().replace("\n", " ")
     items = []
     for (label, kind, name, ns), g in grouped.items():
-        text = f"{label}: {kind} {name}" + (f" in namespace {ns}" if ns else "")
+        meta = [f"namespace {ns}"] if ns else []
         if g["message"]:
-            text += f" - {tools.redact(g['message'])[:160]}"
+            meta.append(tools.redact(g["message"])[:160])
         if g["seen"] > 1:
-            text += f" (seen {g['seen']} times)"
-        items.append(_item(g["first"], g["last"], "info" if label in INFO else "warning", text))
+            meta.append(f"seen {g['seen']} times")
+        items.append(_item(g["first"], g["last"], "info" if label in INFO else "warning",
+                           f"{label}: {kind} {name}", " · ".join(meta)))
     return items
 
 

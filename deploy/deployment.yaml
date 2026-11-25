@@ -151,6 +151,7 @@ data:
   TEAMS_ALLOWED_USER_IDS: "38a349d8-18b4-430c-9a4f-f358a5307c5d"       # recommended: comma-separated Entra object IDs of the people allowed to ask (Step 8.5)
   BOUNDARIES_ENABLED: "true"       # questions about kubesupport itself (setup, AI model, rules, its namespace) are refused and reported to the administrators (docs/RULES.md, section 6)
   PROTECTED_NAMESPACES: "kubesupport"  # namespaces people in Teams can't read; change it if kubesupport runs in another namespace ("none" = protect no namespace)
+  CARD_STYLE: "rich"               # look of the activity card: rich = Fluent icons (card schema 1.5) | plain = no icons (schema 1.2), if a Teams client or workflow can't show the rich one
   REPORT_DIR: "/tmp/reports"
 ---
 apiVersion: apps/v1

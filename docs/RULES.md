@@ -159,41 +159,58 @@ Tests: `test_rules.py`. Every rule is exercised, and every RCA must pass `normal
 
 | Part | Content |
 |---|---|
-| Header | `Cluster activity: N event(s)`, coloured by the worst severity on the card |
-| Time Window, Duration | The exact start and end of the batch in the `TIMEZONE` zone, e.g. `2026-11-25 11:42:00 IST → 11:43:00 IST` and `1 min`. A window starts where the previous one ended. |
-| Sections | Only the ones with something in them, in the order of the table below |
-| Lines | `<severity> [<time>] <who> <action> <Kind> <name> in namespace <namespace> (<what changed>)` |
-| Summary | Unique users, service accounts, security, workload and configuration changes, runtime events, and the number of lines per severity |
+| Banner | An icon, **Cluster activity**, the cluster name and the number of events, and the worst severity on the card (`CRITICAL`, `WARNING` or `INFO`), which also sets the banner's colour |
+| Time Window, Duration | The exact start and end of the batch in the `TIMEZONE` zone, e.g. `2026-11-25 12:34:08 IST → 12:35:08 IST` and `1 min`. A window starts where the previous one ended. |
+| Sections | Only the ones with something in them, in the order of the table below, each with its icon and the number of rows |
+| Rows | One per action, with a severity icon. First line: what happened. Second line, smaller: the time, who did it, and the namespace. |
+| Summary | Tiles with the numbers (unique users, service accounts, workload, configuration and security changes, runtime events), then the number of rows per severity |
 
-A line looks like this: `🟠 [11:43:28 IST] john.doe@login.com updated Deployment cashier-api in namespace cashier-dev (image app: api:1.2 → api:1.3)`
+A row looks like this:
 
-| Section | What goes in it |
-|---|---|
-| 🔐 Authentication & Access | Exec, attach and port-forward into a pod; `kubectl debug` containers |
-| 👤 RBAC & Security Changes | Roles, RoleBindings, ClusterRoles, ClusterRoleBindings, ServiceAccounts |
-| 📦 Workload Activities | Deployments, StatefulSets and DaemonSets created, updated or deleted; rollout restarts; scaling; Helm installs and upgrades; Jobs and CronJobs; pods deleted or started by hand |
-| 🔄 Runtime Events | What the cluster did: container restarts with reason and exit code (OOMKilled, Error), CrashLoopBackOff, image pull failures, evictions, failed scheduling, node problems, scaling by controllers |
-| ⚙️ Configuration Changes | ConfigMaps, Secrets, Namespaces, ResourceQuotas, LimitRanges |
-| 🌐 API Activities | Changes to every other kind: Services, Ingresses, PVCs, HPAs, PodDisruptionBudgets, custom resources you added a rule for |
-| 🚨 Administrative Actions | Nodes (cordon, uncordon, change, delete), evictions requested by a drain, NetworkPolicies, StorageClasses, PriorityClasses, IngressClasses, PersistentVolumes, CustomResourceDefinitions |
+> **Restarted Deployment cashier-api (rollout restart)**
+> 12:34:55 · john.doe@login.com (AdministratorAccess) · namespace cashier-dev
+
+The same event as one line, as `@kubesupport activity` and the API show it: `john.doe@login.com (AdministratorAccess) restarted Deployment cashier-api in namespace cashier-dev (rollout restart)`.
+
+| Section | Icon | What goes in it |
+|---|---|---|
+| Authentication & Access | Key | Exec, attach and port-forward into a pod; `kubectl debug` containers |
+| RBAC & Security Changes | ShieldLock | Roles, RoleBindings, ClusterRoles, ClusterRoleBindings, ServiceAccounts |
+| Workload Activities | Cube | Deployments, StatefulSets and DaemonSets created, updated or deleted; rollout restarts; scaling; Helm installs and upgrades; Jobs and CronJobs; pods deleted or started by hand |
+| Runtime Events | Pulse | What the cluster did: container restarts with reason and exit code (OOMKilled, Error), CrashLoopBackOff, image pull failures, evictions, failed scheduling, node problems, scaling by controllers |
+| Configuration Changes | Settings | ConfigMaps, Secrets, Namespaces, ResourceQuotas, LimitRanges |
+| API Activities | PlugConnected | Changes to every other kind: Services, Ingresses, PVCs, HPAs, PodDisruptionBudgets, custom resources you added a rule for |
+| Administrative Actions | Wrench | Nodes (cordon, uncordon, change, delete), evictions requested by a drain, NetworkPolicies, StorageClasses, PriorityClasses, IngressClasses, PersistentVolumes, CustomResourceDefinitions |
 
 **Severity** (`activity._severity`):
 
-| Severity | When |
-|---|---|
-| 🔴 critical | Any change to a ClusterRoleBinding, CustomResourceDefinition, StorageClass, PriorityClass or IngressClass; a RoleBinding to `cluster-admin`; a deleted Namespace, Node or PersistentVolume |
-| 🟠 warning | Everything else that changes or deletes something: workload updates, restarts and scaling, Secret and ConfigMap changes, other RBAC changes, exec into a pod, node cordons. Also runtime problems: crash loops, OOM kills, image pull failures, evictions. |
-| 🔵 info | Routine creations: Jobs, pods, ConfigMaps, Namespaces and the kinds under API Activities; scaling done by controllers |
+| Severity | Icon | When |
+|---|---|---|
+| critical | ErrorCircle, red | Any change to a ClusterRoleBinding, CustomResourceDefinition, StorageClass, PriorityClass or IngressClass; a RoleBinding to `cluster-admin`; a deleted Namespace, Node or PersistentVolume |
+| warning | Warning, yellow | Everything else that changes or deletes something: workload updates, restarts and scaling, Secret and ConfigMap changes, other RBAC changes, exec into a pod, node cordons. Also runtime problems: crash loops, OOM kills, image pull failures, evictions. |
+| info | Info, accent colour | Routine creations: Jobs, pods, ConfigMaps, Namespaces and the kinds under API Activities; scaling done by controllers |
 
-**Who:** the Kubernetes user name of the request. On EKS the IAM session name is added when it says more, e.g. `admin-role (ravi@corp)`, so people who share one role can be told apart.
+**Icons and style** ([`cards.activity_card`](../agent/cards.py)). The icons are Teams' own Fluent icons (the `Icon` element of Adaptive Cards, schema 1.5), not emoji and not images loaded from anywhere. Each icon carries a fallback, so a Teams client that doesn't know the element shows a coloured dot for the severity and leaves the other icons out. `CARD_STYLE: "plain"` sends that simpler card to everyone (schema 1.2, no icons, no borders); use it if a workflow or client has trouble with the rich one. The other cards (incident alerts, RCAs, answers) are schema 1.2 and unchanged.
+
+**Who** (`activity.who`). People and accounts are shown the way you know them; the event keeps the full user name:
+
+| Kubernetes user name | Shown as |
+|---|---|
+| `arn:aws:sts::<account>:assumed-role/AWSReservedSSO_AdministratorAccess_<id>/<session>` with IAM session `john.doe@login.com` | `john.doe@login.com (AdministratorAccess)` |
+| `arn:aws:sts::<account>:assumed-role/ci-deploy/GitHubActions` | `GitHubActions (ci-deploy)` |
+| `arn:aws:iam::<account>:user/ravi` | `ravi (IAM user)` |
+| `system:serviceaccount:trivy-system:trivy-operator` | `trivy-system/trivy-operator (service account)` |
+| any other name, with a different IAM session name | `admin-role (ravi@corp)` |
 
 **Repeats are folded** (`activity._fold`):
-- The same action several times becomes one line with `(x3)` and the first and last time.
-- One caller doing the same thing to four or more objects becomes one line: `… created 6 × Job in namespace trivy-system: scan-a, scan-b, scan-c +3 more`. Exec lines are never folded like this.
+- The same action several times becomes one row with `(x3)` and the first and last time.
+- One caller doing the same thing to four or more objects becomes one row: `Created 6 × Job: scan-a, scan-b, scan-c +3 more`. Exec rows are never folded like this.
+
+**Size.** At most 30 rows. A row costs about 600 bytes and a Teams message may be 28 KB, so on a very busy card rows are taken off, least severe first, until it fits. The card says how many were left out; the summary always counts everything.
 
 ### 5.2 What is recorded
 
-| Recorded | Example line |
+| Recorded | Example, as one line |
 |---|---|
 | Exec / attach / port-forward into a pod, and `kubectl debug` containers | `alice@corp exec into Pod api-1 in namespace payments (container app): sh` |
 | Rollout restarts | `alice@corp restarted Deployment api in namespace payments (rollout restart)` |
@@ -240,7 +257,6 @@ kubesupport learns about activity from an admission webhook. The API server call
 **Limits:**
 - **Names only.** A line names objects, fields, keys, labels and environment variables, never a value. Credentials in exec commands are redacted.
 - **Reported when requested.** The webhook sees a request before it is stored. If something refuses it afterwards (a PodDisruptionBudget for an eviction, a quota, another admission webhook), the line was still sent. That is why an eviction reads "requested eviction of".
-- **At most 30 lines per card.** The most severe lines are kept; the card says how many were left out, and the summary still counts everything.
 - **At most 2,000 events** wait between two cards; more are counted and dropped.
 - **Nothing is blocked.** The webhook always answers "allowed".
 
