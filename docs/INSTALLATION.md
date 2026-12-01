@@ -452,7 +452,7 @@ kubectl -n default delete service kubesupport-test
 - `/activity/status` shows `webhook_calls_total` above 0;
 - within about a minute, a **"Cluster activity"** card with "2 events" in its banner arrives in Teams, naming you;
 - `kubectl exec` into any pod appears the same way, under **Authentication & Access**;
-- the card shows icons next to the sections and rows. If it shows coloured dots instead, that Teams client doesn't know the icon element, and nothing is wrong. If the card doesn't arrive at all while the test alert of Step 9 does, set `CARD_STYLE: "plain"` in the ConfigMap, apply and restart.
+- the card shows icons in the banner and next to the sections and rows. If it shows coloured dots instead, that Teams client doesn't know the icon element, and nothing is wrong. If cards don't arrive at all, see *Cards stopped arriving* in [OPERATIONS.md](OPERATIONS.md#troubleshooting).
 
 > **If** `webhook_calls_total` **stays 0:**
 >

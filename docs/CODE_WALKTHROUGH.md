@@ -26,7 +26,7 @@ Agent-kube/
 │   │   ├── openai_compat.py        Groq, Gemini, OpenAI, Azure OpenAI, OpenRouter, Mistral, Ollama, custom
 │   │   └── cursor.py               Cursor (Cursor SDK)
 │   ├── tools.py                    Read-only Kubernetes tools, redaction, detect_incidents()
-│   ├── cards.py                    Adaptive Cards
+│   ├── cards.py                    Adaptive Cards: one build for every card (banner, headings, Fluent icons)
 │   ├── report.py, templates/       HTML version of an RCA (/rca/latest)
 │   ├── cli.py                      The same features from a terminal
 │   ├── runbooks/                   Short notes the AI model can search (search_runbooks)
@@ -149,7 +149,7 @@ Liveness: `Watcher.healthy()` is false when no scan finished for 5 intervals (at
 | `test_watcher.py` | Alert, reminder, resolved and startup cards; hourly AI budget |
 | `test_teams.py` | HMAC, commands, 5-second rule, tenant/user checks, posting with retries |
 | `test_app.py` | API endpoints, API key, the Teams-only app on 8080 |
-| `test_cards.py` | Card contents and size guard |
+| `test_cards.py` | The build every card shares (banner, cluster name, icons with fallbacks, no emoji), the plain style, banner colours and tags, section headings, card contents and the size guard |
 | `test_activity.py` | Admission parsing for every event type (restarts, workload changes, ConfigMaps and Secrets without values, pods, nodes, Helm, any other kind), sections and severity, how callers are named, the card (banner, time window, rows, icons and their fallbacks, plain style, folding, summary, size limit), runtime events, filters, webhook replies |
 | `test_resources.py` | Generic `list_resources` / `get_resource`, Secrets refused, server start-up |
 | `test_agent.py` | Tool loop, reminders, fallback to rules, rule-based RCAs, `normalize_rca`, history trimming |
@@ -179,6 +179,7 @@ CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs `flake8 --se
 | **Add a built-in diagnosis rule** | Write a function `(PodFacts) -> Finding | None` in `rules.py`, put it at the right place in `POD_RULES` (most specific first), quote its evidence, set its confidence honestly, and add a case to `test_rules.py`. |
 | **Report a new kind of activity** | Add a rule to `deploy/activity-webhook.yaml` and handle it in `activity.parse_admission`; `test_every_resource_the_webhook_sends_is_understood` checks the two match. |
 | **Refuse another kind of question** | Add a pattern to `_CHECKS` in `boundaries.py` (keep kubesupport as the subject of the pattern), and add the wording to the "must be refused" list and a look-alike cluster question to the "must pass" list in `test_boundaries.py`. Document it in [RULES.md, section 6](RULES.md#6-boundaries-what-may-not-be-asked). |
+| **Add or change a card** | Build it in `cards.py` from `_banner` (icon, title, line under it, tag), `_facts`, `_heading` and `_text`, and add it to `EVERY_CARD` in `test_cards.py`, which checks the shared build and the plain style. Use an icon name from the [Fluent icon catalog](https://github.com/microsoft/fluentui-system-icons) and get it through `_icon`, so it has a fallback. |
 | **Add a setting** | Read it with `os.getenv` (AI settings: in `providers/catalog.py`), add it to the ConfigMap with a comment, and to [CONFIGURATION_REFERENCE.md](CONFIGURATION_REFERENCE.md). `test_manifests.py` fails if the ConfigMap has a key the code never reads. |
 
 ---

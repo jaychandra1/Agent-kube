@@ -95,7 +95,7 @@ What people in Teams may not ask ([RULES.md, section 6](RULES.md#6-boundaries-wh
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `CARD_STYLE` | `rich` | Look of the activity card. `rich`: Teams' Fluent icons, tiles with borders (Adaptive Card schema 1.5). `plain`: no icons, coloured dots for the severity (schema 1.2), for a Teams client or workflow that has trouble with the rich card. |
+| `CARD_STYLE` | `rich` | Look of every Teams card. `rich`: Teams' Fluent icons in the banner and in front of headings, summary tiles with borders (Adaptive Card schema 1.5). `plain`: no icons, coloured dots for the severity on the activity card (schema 1.2), for a Teams client or workflow that has trouble with the rich cards. |
 | `REPORT_DIR` | `/tmp/reports` | Where HTML RCA reports are written |
 
 ---

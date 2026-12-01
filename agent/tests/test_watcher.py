@@ -1,5 +1,5 @@
 import agent
-from conftest import SAMPLE_RCA, fake_llm
+from conftest import SAMPLE_RCA, banner, fake_llm
 from watcher import Watcher
 
 INC = {"key": "default/Deployment/web/CrashLoop", "namespace": "default", "workload": "Deployment/web",
@@ -16,7 +16,7 @@ class Clock:
 
 
 def title(card):
-    return card["body"][0]["items"][0]["text"]
+    return banner(card)[0]
 
 
 def make_watcher(max_llm_per_hour=10):
@@ -60,7 +60,7 @@ def test_reminder_only_after_cooldown():
     assert len(sent) == 2  # startup + alert, no reminder yet
     clock.t = 60 + 3600
     w.tick()
-    assert len(sent) == 3 and "Still failing" in sent[-1]["body"][0]["items"][1]["text"]
+    assert len(sent) == 3 and banner(sent[-1])[1:] == ["Still failing", "SEV2"]
 
 
 def test_resolved_only_after_grace_and_no_flapping():

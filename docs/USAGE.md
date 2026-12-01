@@ -15,7 +15,23 @@ How people use kubesupport day to day: what arrives in Teams, what you can ask, 
 | **Cluster activity** | At most once per `ACTIVITY_BATCH_SECONDS` (60), when something happened | Who did what: deploys, rollout restarts and scaling, ConfigMap and Secret changes, deleted or evicted pods, node cordons, exec into pods, permission changes, and any other object created, changed or deleted ([full list](RULES.md#5-activity-what-is-reported)). The card gives the exact time window, each action with its time, who did it and a severity icon (critical, warning, info), what the cluster did in the same window (restarts, crash loops, scaling), and a summary. Logins and read-only access are not on it ([why](RULES.md#54-what-the-card-cannot-show)). |
 | **Answer / RCA** | After a question or `rca` command | The answer, or a full RCA card, posted in the questions channel |
 
-Severity colours: SEV1 red (attention), SEV2 orange (warning), SEV3 blue (accent), SEV4 green (good).
+Every card starts with a banner: an icon for the kind of card, the title, a line with the cluster name (`CLUSTER_NAME`), and a tag on the right such as `SEV2` or `WARNING`.
+
+| Card | Icon in the banner |
+|---|---|
+| Alert | Alert (bell) |
+| Still failing | History |
+| Resolved | CheckmarkCircle |
+| kubesupport started | Rocket |
+| RCA | DocumentSearch |
+| Answer | Chat |
+| Cluster activity | ClipboardTaskList |
+| Restricted question refused | ShieldError |
+| Test alert | Beaker |
+
+Severity colours of the banner: SEV1 red (attention), SEV2 orange (warning), SEV3 blue (accent), SEV4 green (good). Answers have a neutral banner.
+
+The icons are Teams' Fluent icons. A Teams client that can't show them leaves them out; `CARD_STYLE: "plain"` sends all cards without icons ([CONFIGURATION_REFERENCE.md](CONFIGURATION_REFERENCE.md#other)).
 
 ---
 

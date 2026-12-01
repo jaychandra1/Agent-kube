@@ -1,12 +1,16 @@
 """Adaptive Cards for Teams.
 
-Posted to Workflows webhooks, which want a message with Adaptive Card attachments.
-Schema 1.2 works on every Teams client. Text gets truncated so a card stays under
-Teams' ~28 KB limit.
+Posted to Workflows webhooks, which want a message with Adaptive Card attachments. Text gets
+truncated so a card stays under Teams' ~28 KB limit.
 
-The activity card uses Teams' Fluent icons (the Icon element, schema 1.5) unless
-CARD_STYLE is "plain". Every icon carries a fallback, so a client that doesn't know the
-element shows a coloured dot or nothing in its place.
+Every card is built the same way: a coloured banner (icon, title, a quieter line with the
+cluster name, a short tag on the right), then facts and sections with a small icon in front
+of each heading.
+
+The icons are Teams' Fluent icons (the Icon element, Adaptive Card schema 1.5). Each icon
+carries a fallback, so a client that doesn't know the element shows a coloured dot or
+nothing in its place. With CARD_STYLE "plain" no icons are sent at all and the cards are
+schema 1.2, which every Teams client and workflow can show.
 """
 import json
 import os
@@ -21,7 +25,15 @@ MAX_CARD_BYTES = 24000
 
 SEV_STYLE = {"SEV1": "attention", "SEV2": "warning", "SEV3": "accent", "SEV4": "good"}
 SEV_COLOR = {"SEV1": "Attention", "SEV2": "Warning", "SEV3": "Accent", "SEV4": "Good"}
+# Fluent icon names (https://github.com/microsoft/fluentui-system-icons). All of these exist in the catalog.
+SEVERITY_LOOK = {"critical": ("ErrorCircle", "Attention"), "warning": ("Warning", "Warning"), "info": ("Info", "Accent")}
+ACTIVITY_SEV = {"critical": "SEV1", "warning": "SEV2", "info": "SEV3"}    # the activity card's banner colours
+SECTION_ICONS = {"access": "Key", "console": "Desktop", "security": "ShieldLock", "workload": "Cube",
+                 "runtime": "Pulse", "config": "Settings", "api": "PlugConnected", "admin": "Wrench"}
+TILES_PER_ROW = 3
 
+
+# --- building blocks ---
 
 def _t(text, limit: int) -> str:
     text = "" if text is None else str(text)
@@ -41,15 +53,68 @@ def _bullets(items, limit_items=5, limit_chars=400) -> dict:
     return _text("\n".join(lines) or "-", limit=limit_items * (limit_chars + 4))
 
 
-def _cluster_prefix() -> str:
-    return f"[{CLUSTER_NAME}] " if CLUSTER_NAME else ""
+def _rich() -> bool:
+    return CARD_STYLE != "plain"
 
 
-def card(body: list, version: str = "1.2") -> dict:
+def _icon(name: str, color: str = "Default", size: str = "Small", fallback: dict | None = None) -> dict | None:
+    """A Fluent icon. In the plain style it is replaced by the fallback (or left out), and a
+    client that doesn't know the Icon element does the same on its own."""
+    if not _rich():
+        return fallback
+    return {"type": "Icon", "name": name, "size": size, "style": "Filled", "color": color, "fallback": fallback or "drop"}
+
+
+def _dot(color: str) -> dict:
+    return {"type": "TextBlock", "text": "●", "color": color, "size": "Small", "wrap": False}
+
+
+def _column(items: list, width: str = "auto", **props) -> dict:
+    return {"type": "Column", "width": width, "items": [i for i in items if i], **props}
+
+
+def _columns(columns: list, **props) -> dict:
+    return {"type": "ColumnSet", "columns": [c for c in columns if c["items"]], **props}
+
+
+def _labelled(label: str, value: str) -> list:
+    return [_text(label, 40, size="Small", isSubtle=True), _text(value, 120, weight="Bolder", spacing="None")]
+
+
+def _banner(title: str, icon: str, severity: str | None = None, subtitle: str = "", tag: str = "") -> dict:
+    """The strip on top of every card: an icon, the title, a quieter line under it (cluster
+    name first) and a short tag on the right. severity (SEV1..SEV4) picks the colours."""
+    colour = SEV_COLOR.get(severity or "", "Default")
+    under = " · ".join(x for x in (CLUSTER_NAME, subtitle) if x)
+    lines = [_text(title, 300, weight="Bolder", size="Large" if len(str(title)) <= 40 else "Medium", color=colour)]
+    if under:
+        lines.append(_text(under, 300, isSubtle=True, spacing="None"))
+    return {"type": "Container", "style": SEV_STYLE.get(severity or "", "emphasis"), "bleed": True, "items": [_columns([
+        _column([_icon(icon, colour, "Large")], verticalContentAlignment="Center"),
+        _column(lines, width="stretch"),
+        _column([_text(tag, 20, weight="Bolder", size="Small", color=colour, wrap=False)] if tag else [],
+                verticalContentAlignment="Center")])]}
+
+
+def _heading(title: str, icon: str, count: int | None = None) -> dict:
+    """A section heading with a line above it: icon, title, and optionally how many rows follow."""
+    return _columns([_column([_icon(icon, "Accent")], verticalContentAlignment="Center"),
+                     _column([_text(title, 80, weight="Bolder")], width="stretch"),
+                     _column([_text(str(count), 6, isSubtle=True, wrap=False)] if count is not None else [])],
+                    spacing="Medium", separator=True)
+
+
+def _has_icon(node) -> bool:
+    if isinstance(node, dict):
+        return node.get("type") == "Icon" or any(_has_icon(value) for value in node.values())
+    return isinstance(node, list) and any(_has_icon(value) for value in node)
+
+
+def card(body: list) -> dict:
     return {
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-        "version": version,
+        "version": "1.5" if _has_icon(body) else "1.2",    # the Icon element needs 1.5
         "body": body,
         "msteams": {"width": "Full"},
     }
@@ -68,14 +133,6 @@ def message(adaptive_card: dict) -> dict:
     return payload
 
 
-def _header(title: str, severity: str | None, subtitle: str | None = None) -> dict:
-    items = [_text(f"{_cluster_prefix()}{title}", 300, weight="Bolder", size="Medium",
-                   color=SEV_COLOR.get(severity or "", "Default"))]
-    if subtitle:
-        items.append(_text(subtitle, 300, isSubtle=True, spacing="None"))
-    return {"type": "Container", "style": SEV_STYLE.get(severity or "", "emphasis"), "items": items}
-
-
 def _engine(rca: dict) -> str:
     """Engine label for the cards. Doesn't name the provider or model on purpose (see
     boundaries.py), the full value is still in the API response and the log."""
@@ -83,13 +140,14 @@ def _engine(rca: dict) -> str:
     return "AI model" if by.startswith("llm:") else "built-in rules" if by == "heuristic" else by
 
 
+# --- incidents ---
+
 def alert_card(incident: dict, rca: dict | None, reminder: bool = False) -> dict:
     """Alert for a new incident, or a reminder. Carries the RCA summary if we have one."""
     sev = (rca or {}).get("severity", "SEV2")
-    kind = "Still failing" if reminder else "New incident"
     title = (rca or {}).get("title") or f"{incident['reason']} in {incident['workload']}"
     body = [
-        _header(title, sev, f"{kind} - {sev}"),
+        _banner(title, "History" if reminder else "Alert", sev, "Still failing" if reminder else "New incident", sev),
         _facts([
             ("Namespace", incident.get("namespace") or "(cluster)"),
             ("Workload", incident.get("workload")),
@@ -100,12 +158,11 @@ def alert_card(incident: dict, rca: dict | None, reminder: bool = False) -> dict
     ]
     if rca and not reminder:
         body += [
-            _text("Root cause", weight="Bolder", spacing="Medium"),
+            _heading("Root cause", "Search"),
             _text(rca.get("root_cause"), 1200),
-            _text("What to do", weight="Bolder", spacing="Medium"),
+            _heading("What to do", "Wrench"),
             _bullets(rca.get("resolution")),
-            _text(f"Confidence: {rca.get('confidence', '?')} - engine: {_engine(rca)}",
-                  200, isSubtle=True, size="Small"),
+            _text(f"Confidence: {rca.get('confidence', '?')} · engine: {_engine(rca)}", 200, isSubtle=True, size="Small"),
         ]
     if incident.get("pod") and not boundaries.is_protected(incident.get("namespace")):  # would be refused anyway
         body.append(_text(f"Ask in Teams: @kubesupport rca {incident['namespace']}/{incident['pod']}",
@@ -115,42 +172,44 @@ def alert_card(incident: dict, rca: dict | None, reminder: bool = False) -> dict
 
 def resolved_card(incident: dict, minutes_open: int) -> dict:
     return card([
-        _header(f"Resolved: {incident['reason']} in {incident['workload']}", "SEV4",
-                f"Open for about {minutes_open} min"),
+        _banner(f"Resolved: {incident['reason']} in {incident['workload']}", "CheckmarkCircle", "SEV4",
+                f"Open for about {minutes_open} min", "RESOLVED"),
         _facts([("Namespace", incident.get("namespace") or "(cluster)"), ("Workload", incident.get("workload"))]),
     ])
 
 
 def startup_card(incidents: list) -> dict:
     if not incidents:
-        return card([_header("kubesupport started - no open incidents", "SEV4")])
+        return card([_banner("kubesupport started - no open incidents", "Rocket", "SEV4", "Watching the cluster")])
     lines = [f"{i.get('namespace') or '(cluster)'} - {i['workload']} - {i['reason']}" for i in incidents[:15]]
     if len(incidents) > 15:
         lines.append(f"... and {len(incidents) - 15} more")
     return card([
-        _header(f"kubesupport started - {len(incidents)} ongoing incident(s)", "SEV3",
-                "These were already failing; you'll get alerts for new ones and a notice when these resolve."),
+        _banner(f"kubesupport started - {len(incidents)} ongoing incident(s)", "Rocket", "SEV3"),
+        _text("These were already failing; you'll get alerts for new ones and a notice when these resolve.",
+              300, isSubtle=True),
         _bullets(lines, limit_items=16, limit_chars=200),
     ])
 
 
 def rca_card(rca: dict, asked_by: str | None = None, question: str | None = None) -> dict:
     sev = rca.get("severity", "SEV3")
-    body = [_header(rca.get("title", "Root cause analysis"), sev, f"{sev} - confidence {rca.get('confidence', '?')}")]
+    body = [_banner(rca.get("title", "Root cause analysis"), "DocumentSearch", sev,
+                    f"Root cause analysis · confidence {rca.get('confidence', '?')}", sev)]
     if asked_by or question:
         body.append(_text(f"Asked by {asked_by or 'someone'}: {question or ''}", 400, isSubtle=True))
     body += [
         _text(rca.get("stakeholder_summary") or rca.get("summary"), 1000),
-        _text("Root cause", weight="Bolder", spacing="Medium"),
+        _heading("Root cause", "Search"),
         _text(rca.get("root_cause"), 1500),
-        _text("What to do", weight="Bolder", spacing="Medium"),
+        _heading("What to do", "Wrench"),
         _bullets(rca.get("resolution")),
-        _text("Prevention", weight="Bolder", spacing="Medium"),
+        _heading("Prevention", "ShieldCheckmark"),
         _bullets(rca.get("prevention"), limit_items=3),
     ]
     evidence = rca.get("evidence") or []
     if evidence:
-        body.append(_text("Evidence", weight="Bolder", spacing="Medium"))
+        body.append(_heading("Evidence", "Code"))
         for e in evidence[:3]:
             body.append(_text(f"{e.get('source')}:\n{_t(e.get('excerpt'), 600)}", 700, fontType="Monospace",
                               size="Small"))
@@ -158,13 +217,22 @@ def rca_card(rca: dict, asked_by: str | None = None, question: str | None = None
     return card(body)
 
 
+def test_card() -> dict:
+    return card([
+        _banner("Test alert from kubesupport", "Beaker", "SEV4", "If you can read this, Teams alerts work.", "TEST"),
+        _text("Real alerts look like this, with the namespace, workload, problem, root cause and fix steps."),
+    ])
+
+
+# --- questions ---
+
 def restricted_card(event: dict) -> dict:
     """Card for the admins: who asked about kubesupport itself, what, and why it was refused.
     event comes from boundaries.record."""
     question = (event.get("question") or "(empty)").replace("](", "] (")  # break markdown links
     body = [
-        _header("Restricted question refused", "SEV2",
-                "Someone asked kubesupport about itself and was told they are not authorised"),
+        _banner("Restricted question refused", "ShieldError", "SEV2",
+                "Someone asked kubesupport about itself and was told they are not authorised", "SECURITY"),
         _facts([
             ("Asked by", event.get("user")),
             ("User ID", event.get("user_id")),
@@ -172,7 +240,7 @@ def restricted_card(event: dict) -> dict:
             ("Why", event.get("reason")),
             ("Stopped by", event.get("stopped_by")),
         ]),
-        _text("Question", weight="Bolder", spacing="Medium"),
+        _heading("Question", "QuestionCircle"),
         _text(question, 700),
     ]
     if event.get("last_card_this_hour"):
@@ -207,52 +275,19 @@ def tidy_answer(text: str) -> str:
 
 def answer_card(question: str, asked_by: str | None, answer: str) -> dict:
     return card([
-        _header("kubesupport answer", None, f"Asked by {asked_by or 'someone'}"),
+        _banner("kubesupport answer", "Chat", None, f"Asked by {asked_by or 'someone'}"),
         _text(f"> {question}", 400, isSubtle=True),
         _text(tidy_answer(answer), 12000),
     ])
 
+
+# --- cluster activity ---
 
 def _duration(seconds: float) -> str:
     minutes, rest = divmod(int(round(seconds)), 60)
     if not minutes:
         return f"{rest} s"
     return f"{minutes} min" + (f" {rest} s" if rest else "")
-
-
-# Fluent icon names (https://github.com/microsoft/fluentui-system-icons). All of these exist in the catalog.
-SEVERITY_LOOK = {"critical": ("ErrorCircle", "Attention"), "warning": ("Warning", "Warning"), "info": ("Info", "Accent")}
-SECTION_ICONS = {"access": "Key", "console": "Desktop", "security": "ShieldLock", "workload": "Cube",
-                 "runtime": "Pulse", "config": "Settings", "api": "PlugConnected", "admin": "Wrench"}
-TILES_PER_ROW = 3
-
-
-def _rich() -> bool:
-    return CARD_STYLE != "plain"
-
-
-def _icon(name: str, color: str = "Default", size: str = "Small", fallback: dict | None = None) -> dict | None:
-    """A Fluent icon. In the plain style it is replaced by the fallback (or left out), and a
-    client that doesn't know the Icon element does the same on its own."""
-    if not _rich():
-        return fallback
-    return {"type": "Icon", "name": name, "size": size, "style": "Filled", "color": color, "fallback": fallback or "drop"}
-
-
-def _dot(color: str) -> dict:
-    return {"type": "TextBlock", "text": "●", "color": color, "size": "Small", "wrap": False}
-
-
-def _column(items: list, width: str = "auto", **props) -> dict:
-    return {"type": "Column", "width": width, "items": [i for i in items if i], **props}
-
-
-def _columns(columns: list, **props) -> dict:
-    return {"type": "ColumnSet", "columns": [c for c in columns if c["items"]], **props}
-
-
-def _labelled(label: str, value: str) -> list:
-    return [_text(label, 40, size="Small", isSubtle=True), _text(value, 120, weight="Bolder", spacing="None")]
 
 
 def _activity_row(row: dict) -> dict:
@@ -307,31 +342,19 @@ def activity_card(sections: list, total: int, more: int, severity: str, start: f
 
 def _activity_card(sections: list, total: int, more: int, severity: str, start: float, end: float,
                    summary: dict) -> dict:
-    icon, colour = SEVERITY_LOOK.get(severity, SEVERITY_LOOK["info"])
     begin, finish = timefmt.stamp(start), timefmt.stamp(end)
     if begin[:10] == finish[:10]:
         finish = finish[11:]    # same day: don't repeat the date
-    events = f"{total} event" + ("" if total == 1 else "s")
     body = [
-        {"type": "Container", "style": {"critical": "attention", "warning": "warning"}.get(severity, "accent"),
-         "bleed": True, "items": [_columns([
-             _column([_icon("ClipboardTaskList", colour, "Large")], verticalContentAlignment="Center"),
-             _column([_text("Cluster activity", 60, weight="Bolder", size="Large", color=colour),
-                      _text(" · ".join(x for x in (CLUSTER_NAME, events) if x), 120, isSubtle=True, spacing="None")],
-                     width="stretch"),
-             _column([_text(str(severity).upper(), 20, weight="Bolder", size="Small", color=colour, wrap=False)],
-                     verticalContentAlignment="Center")])]},
+        _banner("Cluster activity", "ClipboardTaskList", ACTIVITY_SEV.get(severity, "SEV3"),
+                f"{total} event" + ("" if total == 1 else "s"), str(severity).upper()),
         _columns([_column([_icon("Clock", "Accent")], verticalContentAlignment="Center"),
                   _column(_labelled("Time Window", f"{begin} → {finish}"), width="stretch"),
                   _column([_icon("Timer", "Accent")], verticalContentAlignment="Center"),
                   _column(_labelled("Duration", _duration(end - start)))], spacing="Medium"),
     ]
     for section in sections:
-        body.append(_columns([
-            _column([_icon(SECTION_ICONS.get(section["key"], "Circle"), "Accent")], verticalContentAlignment="Center"),
-            _column([_text(section["title"], 80, weight="Bolder")], width="stretch"),
-            _column([_text(str(len(section["rows"])), 6, isSubtle=True, wrap=False)])],
-            spacing="Medium", separator=True))
+        body.append(_heading(section["title"], SECTION_ICONS.get(section["key"], "Circle"), len(section["rows"])))
         body += [_activity_row(row) for row in section["rows"]]
     if more:
         body.append(_text(f"... and {more} more. Ask in Teams: @kubesupport activity", 200, isSubtle=True, size="Small"))
@@ -344,11 +367,4 @@ def _activity_card(sections: list, total: int, more: int, severity: str, start: 
                    _column([_text(f"{lines} {name}", 30, size="Small", isSubtle=True, wrap=False)], spacing="Small")]
     if legend:
         body.append(_columns(legend, spacing="Small"))
-    return card(body, version="1.5" if _rich() else "1.2")
-
-
-def test_card() -> dict:
-    return card([
-        _header("Test alert from kubesupport", "SEV4", "If you can read this, Teams alerts work."),
-        _text("Real alerts look like this, with the namespace, workload, problem, root cause and fix steps."),
-    ])
+    return card(body)

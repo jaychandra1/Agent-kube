@@ -76,6 +76,22 @@ SAMPLE_RCA = {
 }
 
 
+def card_nodes(node):
+    """Every element inside a card (or part of one), depth first."""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from card_nodes(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from card_nodes(value)
+
+
+def banner(card) -> list:
+    """The texts in a card's banner, in order: title, the line under it, the tag on the right."""
+    return [n["text"] for n in card_nodes(card["body"][0]) if n.get("type") == "TextBlock"]
+
+
 def fake_llm(kind="chat", steps=14, **extra):
     """Stand-in for agent.llm: an AI provider of the given shape (see providers/base.py)."""
     from providers import Limits

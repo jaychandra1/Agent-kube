@@ -96,7 +96,7 @@ flowchart TB
 | [`providers/`](../agent/providers) | AI providers, one folder: [`catalog.py`](../agent/providers/catalog.py) lists them all; `LLM_PROVIDER` picks one. See [AI_PROVIDERS.md](AI_PROVIDERS.md). |
 | [`activity.py`](../agent/activity.py) | Turns admission requests into "who did what" events with a section and a severity, filters noise, and sends one summary card per minute. |
 | [`runtime.py`](../agent/runtime.py) | What the cluster itself did in a time window (restarts, crash loops, evictions, scaling), for the activity card. |
-| [`cards.py`](../agent/cards.py) | Builds every Adaptive Card (alert, resolved, startup, RCA, answer, activity, test) and keeps them under Teams' size limit. |
+| [`cards.py`](../agent/cards.py) | Builds every Adaptive Card (alert, resolved, startup, RCA, answer, activity, restricted question, test) from the same parts: a banner, facts, headings with Fluent icons. Keeps them under Teams' size limit. |
 | [`report.py`](../agent/report.py), [`templates/`](../agent/templates) | HTML version of the last RCA (`/rca/latest`). |
 | [`cli.py`](../agent/cli.py) | The same features from a terminal, against your kubeconfig. |
 
