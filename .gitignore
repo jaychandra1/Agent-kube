@@ -17,6 +17,10 @@ build/
 !.env.example
 *.pem
 *.key
+# the filled-in copy of deploy/secrets.example.yaml: real keys and webhook URLs
+deploy/secrets.yaml
+deploy/secrets.*.yaml
+!deploy/secrets.example.yaml
 
 
 # ── Docker ───────────────────────────────────────────────────

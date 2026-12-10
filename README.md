@@ -49,11 +49,13 @@ All documentation is in [`docs/`](docs). This README is the only index.
 | 7 | [CONFIGURATION_REFERENCE.md](docs/CONFIGURATION_REFERENCE.md) | Every setting in the ConfigMap and the Secret |
 | 8 | [SECURITY.md](docs/SECURITY.md) | The security layers and exactly what leaves the cluster |
 | 9 | [OPERATIONS.md](docs/OPERATIONS.md) | Day-to-day tasks, health checks, troubleshooting, limitations and cost |
+| 10 | [ADDING_A_CLUSTER.md](docs/ADDING_A_CLUSTER.md) | Running kubesupport in one more cluster: what is shared, what must be new (tunnel, hostname, bot name, Secret), and the steps in order |
 
 | You are… | Read |
 |---|---|
 | A **developer** taking over the code | ARCHITECTURE → RULES → CODE_WALKTHROUGH → AI_PROVIDERS |
-| An **operator** installing it in another cluster | INSTALLATION → CONFIGURATION_REFERENCE → OPERATIONS |
+| An **operator** installing it for the first time | INSTALLATION → CONFIGURATION_REFERENCE → OPERATIONS |
+| An **operator** adding it to one more cluster | ADDING_A_CLUSTER, which points to the INSTALLATION steps it needs |
 | A **Teams user** | USAGE, section 2 |
 | A **reviewer** (security, platform) | SECURITY → RULES → ARCHITECTURE, section 6 |
 
@@ -66,6 +68,7 @@ All documentation is in [`docs/`](docs). This README is the only index.
 | [agent/runbooks/](agent/runbooks) | Short fix notes the AI model can search (application data, not documentation) |
 | [deploy/deployment.yaml](deploy/deployment.yaml) | Namespace, read-only RBAC, settings, Deployment, Services, NetworkPolicy |
 | [deploy/cloudflare-tunnel.yaml](deploy/cloudflare-tunnel.yaml) | Cloudflare Tunnel for questions from Teams |
+| [deploy/secrets.example.yaml](deploy/secrets.example.yaml) | Template for the Secrets as a file (empty values; the filled-in copy `deploy/secrets.yaml` is git-ignored) |
 | [deploy/webhook-cert.sh](deploy/webhook-cert.sh) | Activity notices setup (applies [deploy/activity-webhook.yaml](deploy/activity-webhook.yaml)) |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | Lint and tests on every push; builds and pushes the image to Docker Hub on `main` |
 

@@ -78,6 +78,19 @@ def test_secret_keys_are_real_settings():
     assert SECRET_KEYS <= settings_read_by_code()
 
 
+def test_secrets_template_holds_no_values_and_cannot_be_committed_filled_in():
+    main, tunnel = load("secrets.example.yaml")
+    assert (main["kind"], main["metadata"]["name"], main["metadata"]["namespace"]) == \
+        ("Secret", "kubesupport-secrets", "kubesupport")   # the name deployment.yaml reads its secrets from
+    assert set(main["stringData"]) <= settings_read_by_code()
+    assert {"LLM_API_KEY", "AGENT_API_KEY", "TEAMS_ALERT_WEBHOOK_URLS", "TEAMS_REPLY_WEBHOOK_URL",
+            "TEAMS_OUTGOING_WEBHOOK_SECRET"} <= set(main["stringData"])
+    assert (tunnel["metadata"]["name"], list(tunnel["stringData"])) == ("kubesupport-tunnel", ["TUNNEL_TOKEN"])
+    assert all(value == "" for doc in (main, tunnel) for value in doc["stringData"].values())  # a template, no secrets
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "deploy/secrets.yaml" in ignored and "!deploy/secrets.example.yaml" in ignored
+
+
 def test_deployment():
     (dep,) = by_kind(DOCS, "Deployment")
     spec = dep["spec"]

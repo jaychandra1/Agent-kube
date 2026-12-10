@@ -10,6 +10,8 @@
 
 Follow the steps in order. Each one says **what to do**, **how to check it worked**, and **what to write down**. For how kubesupport works, see the [documentation index](../README.md#documentation).
 
+**Already running kubesupport in one cluster?** For the next cluster, start from [ADDING_A_CLUSTER.md](ADDING_A_CLUSTER.md): it says what you reuse and what must be new, and sends you back here for the details.
+
 > **Where to run the commands:** everything below is **bash**. On Windows, use **Git Bash** (installed with Git for Windows). Replace every `<…>` placeholder with your value.
 
 ---
@@ -304,6 +306,17 @@ kubectl -n kubesupport create secret generic kubesupport-secrets \
 | `TEAMS_OUTGOING_WEBHOOK_SECRET` | Verifies questions come from your Teams webhook | `/teams/webhook` switched off |
 
 Switching provider later? Put the new key in `LLM_API_KEY` (Step 10, *Change a secret*) and change `LLM_PROVIDER` in the ConfigMap.
+
+**Prefer a file?** [`deploy/secrets.example.yaml`](../deploy/secrets.example.yaml) holds the same keys (and the tunnel token of Step 8) with empty values. Copy it, fill it in and apply it instead of the `create secret` command:
+
+```bash
+cp deploy/secrets.example.yaml deploy/secrets.yaml
+# fill in the values, then:
+kubectl create namespace kubesupport
+kubectl apply -f deploy/secrets.yaml
+```
+
+`deploy/secrets.yaml` is in `.gitignore`, so it can't be committed by accident. Don't rename it to something that isn't, and delete it or move it to your password manager once it is applied.
 
 ✅ **Check:** `kubectl -n kubesupport describe secret kubesupport-secrets` lists the five keys with their sizes in bytes (the values aren't shown).
 

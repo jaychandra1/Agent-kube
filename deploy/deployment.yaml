@@ -118,13 +118,13 @@ metadata:
   labels:
     app.kubernetes.io/name: kubesupport
 data:
-  CLUSTER_NAME: "Cashier-Dev"                 # EDIT: shown on every Teams message, e.g. "prod-eks"
+  CLUSTER_NAME: "Cashier-PROD"                 # EDIT: shown on every Teams message, e.g. "prod-eks"
   TIMEZONE: "Asia/Kolkata"         # EDIT: time zone for times in RCAs and reports (IANA name, e.g. "Europe/London"; default UTC)
   LOG_LEVEL: "INFO"                # DEBUG | INFO | WARNING | ERROR
   ALLOWED_NAMESPACES: "*"          # namespaces for incident alerts and Teams answers; "*" = all (permissions are cluster-wide either way)
   # --- AI model (docs/AI_PROVIDERS.md). The key goes in the Secret as LLM_API_KEY. ---
-  LLM_PROVIDER: "cursor"             # EDIT: groq | anthropic | cursor | gemini | openai | azure-openai | openrouter | mistral | ollama | custom | none
-  LLM_MODEL: ""                    # "" = the provider's default model (required for openai, azure-openai, ollama, custom)
+  LLM_PROVIDER: "anthropic"             # EDIT: groq | anthropic | cursor | gemini | openai | azure-openai | openrouter | mistral | ollama | custom | none
+  LLM_MODEL: "claude-opus-5-5"                    # "" = the provider's default model (required for openai, azure-openai, ollama, custom)
   LLM_BASE_URL: ""                 # "" = the provider's default endpoint (required for azure-openai, ollama, custom)
   LLM_EFFORT: ""                   # "" = provider default; low | medium | high ("none" = don't send)
   LLM_MAX_STEPS: ""                # "" = provider default: model calls per answer or RCA

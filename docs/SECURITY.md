@@ -35,7 +35,7 @@ flowchart LR
 | **Activity webhook** | Always answers "allowed"; `failurePolicy: Ignore` and a 3-second timeout mean the cluster never depends on kubesupport. The cluster's own components (kubelets, control plane, `kube-system` controllers) and its busiest objects (status, Events, Leases, Endpoints) are never sent to it. HTTPS with its own CA. Events hold names only: for a ConfigMap the keys that changed, for a Secret the name and how many keys changed, never a value. At most 2,000 events wait between cards, so a flood can't exhaust memory. |
 | **Timeouts and limits** | Every Kubernetes call times out (5 s connect, 30 s read); lists are capped at the API server; chat histories are bounded (200 conversations, idle ones expire after a day); at most 6 AI questions wait at a time. |
 | **Container** | Non-root (UID 10001; cloudflared 65532), read-only root filesystem, no privilege escalation, all capabilities dropped, `RuntimeDefault` seccomp; namespace Pod Security level `restricted`. The tunnel pods don't mount a Kubernetes token. |
-| **Secrets handling** | Keys and webhook URLs live only in Kubernetes Secrets created with `kubectl`, never in Git or the image. Logs show webhook *names*, never URLs; error messages never include API keys. |
+| **Secrets handling** | Keys and webhook URLs live only in Kubernetes Secrets, created with `kubectl` or applied from a local file that is git-ignored (`deploy/secrets.yaml`); never in Git or the image. Logs show webhook *names*, never URLs; error messages never include API keys. |
 
 ---
 

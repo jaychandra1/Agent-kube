@@ -28,6 +28,7 @@ In the commands below, `<you>` is your Docker Hub user, and `$KEY` / the port-fo
 | **See who asked about kubesupport itself** | The card in Teams, `curl -s localhost:8080/security/restricted -H "x-api-key: $KEY"` (since the pod started), or `kubectl -n kubesupport logs deploy/kubesupport \| grep "Refused a restricted"` |
 | **Send those notices to a private channel** | Create a Workflows webhook in a private channel for administrators (as in INSTALLATION.md, Step 4.4), then `kubectl -n kubesupport patch secret kubesupport-secrets --type merge -p '{"stringData":{"TEAMS_SECURITY_WEBHOOK_URLS":"security=<URL>"}}'` and restart |
 | **Keep another namespace out of Teams** | `PROTECTED_NAMESPACES: "kubesupport,<namespace>"`, apply, restart |
+| **Add kubesupport to another cluster** | Follow [ADDING_A_CLUSTER.md](ADDING_A_CLUSTER.md). Each cluster gets its own tunnel, hostname, bot name and Secret. |
 | **See what it sees** | `/alerts/status`, `/activity/status`, `/activity` (port-forward), `@kubesupport status` / `activity` in Teams, or `kubectl -n kubesupport logs deploy/kubesupport -f` |
 | **Uninstall** | `kubectl delete validatingwebhookconfiguration kubesupport-activity` **first** (it's cluster-wide), then `kubectl delete -f deploy/cloudflare-tunnel.yaml -f deploy/deployment.yaml` (also deletes the namespace and Secrets). Finally delete the tunnel in Cloudflare (its DNS record goes with it), and the outgoing webhook and workflows in Teams. |
 
