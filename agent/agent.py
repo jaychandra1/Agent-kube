@@ -6,9 +6,13 @@ tools and finishes by calling submit_rca. Two provider shapes are driven from he
   agent providers (Cursor) - the provider runs the loop and calls the tools back
 Without a provider, or when the model path fails, rules.py writes the RCA.
 """
+import copy
 import logging
 import os
+import re
+import threading
 import time
+from collections import OrderedDict
 
 import boundaries
 import rules
@@ -30,6 +34,17 @@ try:  # max seconds for an answer or RCA, after that the rules take over
     DEADLINE_SECONDS = float(os.getenv("LLM_DEADLINE_SECONDS", "") or 300)
 except ValueError:
     DEADLINE_SECONDS = 300.0
+
+try:  # reuse an identical question or the same pod's RCA; 0 always calls the model
+    MEMORY_MINUTES = max(0.0, float(os.getenv("LLM_MEMORY_MINUTES", "") or 15))
+except ValueError:
+    MEMORY_MINUTES = 15.0
+
+# "refresh" / "recheck" in the question skips the memory and looks at the cluster again
+_FRESH = re.compile(r"\b(?:refresh|recheck|re-check)\b", re.IGNORECASE)
+_MEMORY_MAX = 100
+_MEMORY: "OrderedDict[str, tuple[float, float, object]]" = OrderedDict()
+_MEMORY_LOCK = threading.Lock()
 
 
 class DeadlineExceeded(TimeoutError):
@@ -350,13 +365,105 @@ def _agent_chat(messages, user_text) -> str:
     return answer
 
 
+def wants_fresh(text: str) -> bool:
+    """True when the person asked to look again instead of using a remembered answer."""
+    return bool(_FRESH.search(text or ""))
+
+
+def _norm(text: str) -> str:
+    return " ".join(_FRESH.sub(" ", text or "").lower().split())
+
+
+def _chat_key(text: str) -> str:
+    """Identical questions share a memory. Short ones usually depend on the previous turn."""
+    stable = _norm(text)
+    return f"chat|{stable}" if len(stable.split()) >= 4 else ""
+
+
+def _rca_key(question: str, target: dict | None) -> str:
+    """One memory per pod or workload. A question with no target is remembered by its text."""
+    if target:
+        ns = (target.get("namespace") or "").strip()
+        pod = (target.get("pod") or "").strip()
+        workload = (target.get("workload") or "").strip()
+        if pod or workload:
+            return f"rca|{ns}|{pod}|{workload}"
+    stable = _norm(question)
+    return f"rca|q|{stable}" if stable else ""
+
+
+def _memory_get(key: str):
+    if MEMORY_MINUTES <= 0 or not key:
+        return None
+    now = time.monotonic()
+    with _MEMORY_LOCK:
+        item = _MEMORY.get(key)
+        if item is None:
+            return None
+        expires, at, value = item
+        if expires <= now:
+            del _MEMORY[key]
+            return None
+        _MEMORY.move_to_end(key)
+        return at, copy.deepcopy(value)
+
+
+def _memory_put(key: str, value):
+    if MEMORY_MINUTES <= 0 or not key:
+        return
+    with _MEMORY_LOCK:
+        _MEMORY[key] = (time.monotonic() + MEMORY_MINUTES * 60, time.time(), copy.deepcopy(value))
+        _MEMORY.move_to_end(key)
+        now = time.monotonic()
+        for old in [k for k, (expires, _, _) in _MEMORY.items() if expires <= now]:
+            del _MEMORY[old]
+        while len(_MEMORY) > _MEMORY_MAX:
+            _MEMORY.popitem(last=False)
+
+
+def _recall(text: str, key: str):
+    if wants_fresh(text):
+        return None
+    return _memory_get(key)
+
+
+_NOT_REMEMBERED = ("Stopped:", "No AI model", "The model declined", "I couldn't")
+
+
+def _worth_remembering(answer: str) -> bool:
+    text = (answer or "").strip()
+    return bool(text) and not text.startswith(_NOT_REMEMBERED)
+
+
+def _memory_note(answer: str, at: float) -> str:
+    when = timefmt.fmt(at)
+    when = f" from {when}" if when else ""
+    return f"{answer}\n\nRemembered{when}. Say refresh to look again."
+
+
+def _remember_turn(messages, user_text: str, answer: str):
+    _append_user(messages, user_text)
+    messages.append({"role": "assistant", "content": [{"type": "text", "text": answer}]})
+
+
 def chat(messages, user_text) -> str:
-    if llm and llm.kind == "agent":
-        return _agent_chat(messages, user_text)
     if llm:
-        _append_user(messages, user_text)
-        answer = run_loop(messages)
-        return _shorten(messages, answer) if _too_long(answer) else answer
+        remembered = _recall(user_text, _chat_key(user_text))
+        if remembered is not None:
+            answer, at = remembered[1], remembered[0]
+            _remember_turn(messages, user_text, answer)
+            logger.info("Reusing a previous answer from memory")
+            return _memory_note(answer, at)
+        if llm.kind == "agent":
+            answer = _agent_chat(messages, user_text)
+        else:
+            _append_user(messages, user_text)
+            answer = run_loop(messages)
+            if _too_long(answer):
+                answer = _shorten(messages, answer)
+        if _worth_remembering(answer):
+            _memory_put(_chat_key(user_text), answer)
+        return answer
     issues = scan_cluster_for_issues()
     if not issues:
         return "No AI model is configured, so I can't answer free-form questions. The watched namespaces have no failing pods."
@@ -520,6 +627,14 @@ def investigate_and_rca(question: str, target: dict | None = None, use_llm: bool
     it in "generated_by" and has the reason in "llm_error" when the model path failed."""
     llm_error = None
     if llm and use_llm:
+        key = _rca_key(question, target)
+        remembered = _recall(question, key)
+        if remembered is not None:
+            at, rca = remembered
+            logger.info("Reusing an RCA from memory")
+            rca["from_memory"] = True
+            rca["remembered_at"] = at
+            return rca
         try:
             logger.info("Starting AI investigation with %s, model %s", llm.title, llm.model)
             prompt = question
@@ -533,6 +648,7 @@ def investigate_and_rca(question: str, target: dict | None = None, use_llm: bool
             rca = _agent_rca(prompt) if llm.kind == "agent" else _llm_rca(prompt)
             logger.info("AI investigation finished with a structured RCA")
             rca["generated_by"] = f"llm:{llm.name}:{llm.model}"
+            _memory_put(key, rca)
             return rca
         except boundaries.RestrictedAccess:
             raise  # refused question, the rules must not answer it instead

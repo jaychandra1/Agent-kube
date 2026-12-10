@@ -113,6 +113,7 @@ kubesupport supports two provider shapes ([`providers/base.py`](../agent/provide
 - Anthropic Messages API, with the `submit_rca` tool's **strict schema**, so RCAs always have every field.
 - `LLM_EFFORT` (default `high`; also `low`, `medium`, `xhigh`, `max`) controls how much the model thinks.
 - `LLM_FALLBACKS: "default"` re-runs a refused request on Anthropic's recommended fallback model; `"off"` disables it.
+- Each call sends Anthropic a cache breakpoint. Later steps of the same answer reuse the instructions, the tool definitions and the earlier steps at the cache rate instead of the full input price. The cache lasts a few minutes.
 
 ### OpenAI-compatible APIs ([`openai_compat.py`](../agent/providers/openai_compat.py))
 - kubesupport converts its conversation to Chat Completions messages on every call, and the reply back.
@@ -160,7 +161,7 @@ On a **paid Groq plan**, raise `LLM_MAX_REQUEST_CHARS` and `LLM_TOOL_OUTPUT_CHAR
 
 - **What is sent:** the question, and the output of the tools the model calls: pod lists, events, log lines, object listings. Passwords, tokens, API keys, AWS keys and JWTs are replaced by `[REDACTED]` first, and Secrets are never read. Everything goes over HTTPS to the provider you chose, and to no other.
 - **Self-hosted option:** with `ollama` (or `custom` pointing inside your network), nothing leaves your network.
-- **Cost:** free tiers (Groq, Gemini, some OpenRouter models) cost nothing but are rate-limited. Paid providers bill per token (Cursor: per your plan's usage pricing). Alerts are capped by `MAX_LLM_RCA_PER_HOUR`; questions from Teams are not.
+- **Cost:** free tiers (Groq, Gemini, some OpenRouter models) cost nothing but are rate-limited. Paid providers bill per token (Cursor: per your plan's usage pricing). Alerts are capped by `MAX_LLM_RCA_PER_HOUR`; questions from Teams are not. `LLM_MEMORY_MINUTES` (default 15) returns a recent identical answer, or a recent RCA of the same pod, without a new model call. Claude also caches the repeated prefix of one investigation so the later steps are cheaper.
 
 ---
 

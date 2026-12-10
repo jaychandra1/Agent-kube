@@ -124,23 +124,24 @@ data:
   ALLOWED_NAMESPACES: "*"          # namespaces for incident alerts and Teams answers; "*" = all (permissions are cluster-wide either way)
   # --- AI model (docs/AI_PROVIDERS.md). The key goes in the Secret as LLM_API_KEY. ---
   LLM_PROVIDER: "anthropic"             # EDIT: groq | anthropic | cursor | gemini | openai | azure-openai | openrouter | mistral | ollama | custom | none
-  LLM_MODEL: "claude-opus-5-5"                    # "" = the provider's default model (required for openai, azure-openai, ollama, custom)
+  LLM_MODEL: "claude-sonnet-5-5"   # cheaper than the provider default (claude-opus-5-5); "" = that default
   LLM_BASE_URL: ""                 # "" = the provider's default endpoint (required for azure-openai, ollama, custom)
-  LLM_EFFORT: ""                   # "" = provider default; low | medium | high ("none" = don't send)
-  LLM_MAX_STEPS: ""                # "" = provider default: model calls per answer or RCA
-  LLM_TOOL_OUTPUT_CHARS: ""        # "" = provider default: characters of one tool result given to the model
-  LLM_MAX_REQUEST_CHARS: ""        # "" = provider default: size of one request (raise on a paid Groq plan)
-  LLM_MAX_OUTPUT_TOKENS: ""        # "" = provider default: longest reply
+  LLM_EFFORT: "medium"             # low | medium | high ("none" = don't send). Empty would fall back to high for Claude
+  LLM_MAX_STEPS: "6"               # model calls per answer or requested RCA (Claude default is 14)
+  LLM_TOOL_OUTPUT_CHARS: "4000"    # characters of one tool result given to the model (Claude default is 15000)
+  LLM_MAX_REQUEST_CHARS: ""        # "" = provider default. Unused by Claude; OpenAI-compatible providers only
+  LLM_MAX_OUTPUT_TOKENS: "2500"    # longest reply (Claude default is 16000)
   LLM_TIMEOUT_SECONDS: ""          # "" = provider default: one model call (Cursor: one whole run)
-  LLM_FALLBACKS: "default"         # Claude only: server-side refusal fallback; "off" to disable
-  LLM_DEADLINE_SECONDS: "300"      # longest an AI answer or RCA may take; then the built-in rules answer
+  LLM_FALLBACKS: "off"             # Claude only: "default" re-runs a refusal on another model and bills it again
+  LLM_DEADLINE_SECONDS: "120"      # longest an AI answer or requested RCA may take; then the built-in rules answer
+  LLM_MEMORY_MINUTES: "15"        # reuse the same question or the same pod's RCA; "0" always calls Claude. Say "refresh" to look again
   ANSWER_MAX_WORDS: "80"           # words an answer may have outside its table; clearly longer ones are rewritten once ("0" = no limit)
   WATCH_ENABLED: "true"            # "false" = no incident alerts (questions still work)
   WATCH_INTERVAL_SECONDS: "60"     # how often the cluster is checked for failing pods
   ALERT_COOLDOWN_MINUTES: "60"     # reminder for a still-open incident at most this often
   RESOLVE_AFTER_MINUTES: "10"      # incident must be gone this long before "Resolved" is sent
   PENDING_GRACE_MINUTES: "5"       # a pod Pending longer than this is an incident
-  MAX_LLM_RCA_PER_HOUR: "10"       # AI-model RCAs per hour for alerts; then rule-based RCAs (Groq free plan: keep it low)
+  MAX_LLM_RCA_PER_HOUR: "1"        # Claude RCAs on new alerts per hour; further alerts use the rules. A tagged `rca` is not counted and always uses Claude
   ACTIVITY_ENABLED: "true"         # activity notices (needs deploy/webhook-cert.sh); "false" to switch off
   ACTIVITY_BATCH_SECONDS: "60"     # activity is grouped into one Teams card per this many seconds
   ACTIVITY_IGNORE_USERS: "system:node:,system:kube-,system:apiserver,system:serviceaccount:kube-system:,eks:,system:serviceaccount:kubesupport:"  # callers whose actions are not reported (prefixes)

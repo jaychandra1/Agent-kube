@@ -4,10 +4,14 @@ Thinking stays on the model's default. The full response content goes back into 
 as it is, thinking blocks included, and agent.trim_history is the only place that cuts it.
 Current Claude models reject a forced tool choice, so require_tool is not sent and agent.py
 reminds the model in words instead.
+
+cache_control keeps the repeated prefix (instructions, tool definitions, earlier steps) for a
+few minutes. Later steps of the same answer read it at Anthropic's cache rate.
 """
 from .base import ChatProvider, Limits, ProviderError
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+CACHE_CONTROL = {"type": "ephemeral"}
 
 
 class ClaudeProvider(ChatProvider):
@@ -26,7 +30,7 @@ class ClaudeProvider(ChatProvider):
 
     def create(self, system, messages, tools, require_tool=None):
         params = {"model": self.model, "max_tokens": self.limits.output_tokens, "system": system,
-                  "tools": tools, "messages": messages}
+                  "tools": tools, "messages": messages, "cache_control": CACHE_CONTROL}
         if self.effort:
             params["output_config"] = {"effort": self.effort}
         if self.fallbacks:

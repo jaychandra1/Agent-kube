@@ -332,11 +332,16 @@ def _submit_slow(fn, *args):
 
 
 def _run_rca(args: list[str]) -> dict:
-    if args and "/" in args[0] and len(args) == 1:
+    # `namespace/pod`, optionally followed only by "refresh", still diagnoses that pod.
+    # The refresh word makes agent skip a remembered RCA and look again.
+    if args and "/" in args[0] and all(agent.wants_fresh(word) for word in args[1:]):
         ns, pod = _ns_pod(args[0])
         tools._ns(ns)  # fail early if we may not read that namespace
         target = {"namespace": ns, "pod": pod, "workload": None, "reason": "requested from Teams", "detail": ""}
-        return agent.investigate_and_rca(f"Investigate pod {pod} in namespace {ns} and produce an RCA.", target)
+        question = f"Investigate pod {pod} in namespace {ns} and produce an RCA."
+        if args[1:]:
+            question = f"refresh {question}"
+        return agent.investigate_and_rca(question, target)
     question = " ".join(args) or "Scan the cluster, diagnose any failing pods and produce an RCA."
     return agent.investigate_and_rca(question)
 

@@ -137,7 +137,11 @@ def _engine(rca: dict) -> str:
     """Engine label for the cards. Doesn't name the provider or model on purpose (see
     boundaries.py), the full value is still in the API response and the log."""
     by = str(rca.get("generated_by") or "?")
-    return "AI model" if by.startswith("llm:") else "built-in rules" if by == "heuristic" else by
+    label = "AI model" if by.startswith("llm:") else "built-in rules" if by == "heuristic" else by
+    if rca.get("from_memory"):
+        when = timefmt.fmt(rca.get("remembered_at"))
+        label += f", remembered {when}" if when else ", remembered"
+    return label
 
 
 # --- incidents ---

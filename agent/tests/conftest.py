@@ -16,6 +16,7 @@ PROVIDER_KEYS = ("ANTHROPIC_API_KEY", "GROQ_API_KEY", "CURSOR_API_KEY", "GEMINI_
                  "AZURE_OPENAI_API_KEY", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "OLLAMA_API_KEY")
 for _key in [k for k in os.environ if k.startswith("LLM_")] + list(PROVIDER_KEYS):
     os.environ.pop(_key, None)
+os.environ["LLM_MEMORY_MINUTES"] = "0"  # a test must not reuse an answer from an earlier test
 os.environ["ALLOWED_NAMESPACES"] = "default,apps"
 os.environ["WATCH_ENABLED"] = "false"
 os.environ["ACTIVITY_RUNTIME_EVENTS"] = "off"   # no cluster to read runtime events from

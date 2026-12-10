@@ -110,6 +110,21 @@ def test_question_is_answered_later_through_reply_webhook(monkeypatch, posted):
     assert thread == THREAD  # the answer says which thread it belongs to
 
 
+def test_rca_refresh_still_targets_the_pod(monkeypatch):
+    seen = {}
+
+    def fake(question, target=None, use_llm=True):
+        seen["question"] = question
+        seen["target"] = target
+        return dict(SAMPLE_RCA)
+
+    monkeypatch.setattr(agent, "investigate_and_rca", fake)
+    teams._run_rca(["default/web-1", "refresh"])
+    assert seen["target"]["pod"] == "web-1" and seen["question"].startswith("refresh ")
+    teams._run_rca(["default/web-1"])
+    assert seen["target"]["pod"] == "web-1" and not seen["question"].startswith("refresh ")
+
+
 def test_rca_answer_carries_the_thread_too(monkeypatch, posted):
     monkeypatch.setattr(agent, "investigate_and_rca", lambda *a, **k: dict(SAMPLE_RCA, generated_by="test"))
     teams.handle_outgoing(activity("<at>kubesupport</at> rca checkout returns 500"))

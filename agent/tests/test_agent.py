@@ -147,6 +147,76 @@ def test_normalize_rejects_an_rca_without_root_cause():
         agent.normalize_rca({"title": "x"})
 
 
+def test_same_question_and_pod_rca_are_remembered(monkeypatch):
+    monkeypatch.setattr(agent, "MEMORY_MINUTES", 15)
+    agent._MEMORY.clear()
+    calls = []
+    monkeypatch.setattr(agent, "llm", fake_llm())
+
+    def fake_create(messages, tools, **kw):
+        calls.append(messages[-1]["content"])
+        return resp("end_turn", [text("**2 pods in payments are failing.**")])
+    monkeypatch.setattr(agent, "_create", fake_create)
+    question = "which pods are failing in payments?"
+    first = agent.chat([], question)
+    second = agent.chat([], question)
+    assert first == "**2 pods in payments are failing.**"
+    assert second.startswith(first) and "Remembered" in second and "refresh" in second
+    assert len(calls) == 1
+    agent.chat([], question + " refresh")
+    assert len(calls) == 2
+    agent.chat([], "why?")  # too short to remember; it depends on the previous turn
+    agent.chat([], "why?")
+    assert len(calls) == 4
+
+    rca_calls = []
+    monkeypatch.setattr(agent, "_llm_rca", lambda prompt: rca_calls.append(prompt) or dict(SAMPLE_RCA))
+    target = {"namespace": "payments", "pod": "api-1", "workload": "Deployment/api", "reason": "requested"}
+    first_rca = agent.investigate_and_rca("Investigate", target)
+    second_rca = agent.investigate_and_rca("Investigate", target)
+    assert len(rca_calls) == 1 and "from_memory" not in first_rca
+    assert second_rca["from_memory"] is True and second_rca["title"] == SAMPLE_RCA["title"]
+    second_rca["title"] = "changed by the caller"
+    assert agent.investigate_and_rca("Investigate", target)["title"] == SAMPLE_RCA["title"]
+    agent.investigate_and_rca("refresh this pod", target)
+    assert len(rca_calls) == 2
+    agent._MEMORY.clear()
+
+
+def test_memory_can_be_switched_off_and_expires(monkeypatch):
+    agent._MEMORY.clear()
+    monkeypatch.setattr(agent, "MEMORY_MINUTES", 0)
+    monkeypatch.setattr(agent, "llm", fake_llm())
+    calls = []
+    monkeypatch.setattr(agent, "_create", lambda *a, **k: calls.append(1) or resp("end_turn", [text("**none.**")]))
+    question = "which pods are failing in payments?"
+    agent.chat([], question)
+    agent.chat([], question)
+    assert len(calls) == 2
+
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(agent, "MEMORY_MINUTES", 15)
+    monkeypatch.setattr(agent.time, "monotonic", lambda: clock["now"])
+    agent.chat([], question)
+    agent.chat([], question)
+    assert len(calls) == 3
+    clock["now"] += 15 * 60 + 1
+    agent.chat([], question)
+    assert len(calls) == 4
+    agent._MEMORY.clear()
+
+
+def test_a_failed_answer_is_not_remembered(monkeypatch):
+    monkeypatch.setattr(agent, "MEMORY_MINUTES", 15)
+    agent._MEMORY.clear()
+    monkeypatch.setattr(agent, "llm", fake_llm())
+    monkeypatch.setattr(agent, "_create", lambda *a, **k: resp("end_turn", [text("Stopped: no conclusion within 120 seconds.")]))
+    agent.chat([], "which pods are failing in payments?")
+    agent.chat([], "which pods are failing in payments?")
+    assert not any(k.startswith("chat|") for k in agent._MEMORY)
+    agent._MEMORY.clear()
+
+
 def test_submit_rca_is_required_after_a_nudge(monkeypatch):
     calls = []
     replies = [NS(stop_reason="end_turn", content=[NS(type="text", text="It's the config.")]),

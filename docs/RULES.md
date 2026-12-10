@@ -313,7 +313,7 @@ The filter is narrow on purpose: a pattern matches only when kubesupport is the 
 - **No flooding:** at most 20 cards an hour. Further refusals in that hour are only logged and kept.
 
 **No other door to the setup:**
-- RCA and alert cards say `AI model` or `built-in rules`, never the provider or model name.
+- RCA and alert cards say `AI model` or `built-in rules`, never the provider or model name. A reused RCA says `AI model, remembered …`.
 - Error messages in Teams give the Kubernetes status at most (`403 Forbidden`). The full error, which can name the AI provider or the service account, goes only to the log.
 - Messages about missing configuration don't name settings.
 - For a Teams request, Kubernetes errors given to the AI model don't name kubesupport's service account, and a node's image list leaves out kubesupport's image.

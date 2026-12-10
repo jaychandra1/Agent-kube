@@ -60,6 +60,7 @@ The Secret `kubesupport-tunnel` holds `TUNNEL_TOKEN` for the Cloudflare Tunnel p
 | `LLM_TIMEOUT_SECONDS` | provider default | One model call (Cursor: one whole run) |
 | `LLM_FALLBACKS` | `default` | Claude only: server-side refusal fallback; `off` to disable |
 | `LLM_DEADLINE_SECONDS` | `300` | Longest an AI answer or RCA may take; after that the built-in rules answer |
+| `LLM_MEMORY_MINUTES` | `15` | Reuse an identical question, or another RCA of the same pod or workload, for this many minutes and do not call the model again. `0` always calls the model. A question that contains `refresh` or `recheck` looks again. |
 | `ANSWER_MAX_WORDS` | `80` | How many words an answer to a question may have outside its table. The model is told this limit; an answer more than one and a half times over it is sent back once to be shortened. `0` = no limit and no rewrite. Raise it for more detailed answers. |
 
 Provider defaults are in the table in [AI_PROVIDERS.md, section 5](AI_PROVIDERS.md#5-limits-per-provider).

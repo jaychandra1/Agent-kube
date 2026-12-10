@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime, timezone
 
 import pytest
 
@@ -8,6 +9,14 @@ from conftest import SAMPLE_RCA, banner, card_nodes
 
 INC = {"key": "default/Deployment/web/CrashLoop", "namespace": "default", "workload": "Deployment/web",
        "reason": "CrashLoop", "pod": "web-1", "pods": ["web-1"], "detail": "exit 1"}
+
+
+def test_remembered_rca_does_not_name_the_model():
+    rca = dict(SAMPLE_RCA, generated_by="llm:anthropic:claude-sonnet-5-5", from_memory=True,
+               remembered_at=datetime(2026, 12, 11, 1, 20, tzinfo=timezone.utc))
+    shown = json.dumps(cards.rca_card(rca))
+    assert "AI model, remembered" in shown
+    assert "anthropic" not in shown and "claude" not in shown
 
 
 def test_message_envelope_for_workflows():
